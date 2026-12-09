@@ -129,6 +129,7 @@ pub fn render_config(cfg: &Config) -> Result<String, String> {
     ));
     text.push_str(&format!("max_pins = {}\n\n", cfg.limits.max_pins));
     text.push_str("[capture]\n");
+    text.push_str(&format!("image_ocr = {}\n", cfg.image_ocr));
     text.push_str(&format!("paused = {}\n", cfg.paused));
     text.push_str(&format!(
         "exclude_apps = {}\n\n",

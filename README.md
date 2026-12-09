@@ -5,17 +5,17 @@ clip, press **Ctrl+Shift+middle-click**, scroll through your history right where
 and paste the whole clip, or select just a part of it and paste only that.
 
 **Status: public beta.** Windows and Linux (X11 and experimental GNOME 46 Wayland) are at
-`0.1.0-beta.24`. It works and is tested, but it is young. Expect rough edges and
+`0.1.0-beta.25`. It works and is tested, but it is young. Expect rough edges and
 please [report them](https://github.com/qpd-v/pasteroll/issues).
 
 | | Windows 10 / 11 | Linux (X11) |
 |---|---|---|
-| Download | [Setup EXE](https://pasteroll.com/downloads/pasteroll-0.1.0-beta.24-windows-x64-setup.exe) Â· [Portable ZIP](https://pasteroll.com/downloads/pasteroll-0.1.0-beta.24-windows-x64-portable.zip) | [Static archive](https://pasteroll.com/downloads/pasteroll-0.1.0-beta.24-linux-x86_64.tar.gz) Â· [Debian/Ubuntu .deb](https://pasteroll.com/downloads/pasteroll_0.1.0-beta.24_amd64.deb) |
+| Download | [Setup EXE](https://pasteroll.com/downloads/pasteroll-0.1.0-beta.25-windows-x64-setup.exe) Â· [Portable ZIP](https://pasteroll.com/downloads/pasteroll-0.1.0-beta.25-windows-x64-portable.zip) | [Static archive](https://pasteroll.com/downloads/pasteroll-0.1.0-beta.25-linux-x86_64.tar.gz) Â· [Debian/Ubuntu .deb](https://pasteroll.com/downloads/pasteroll_0.1.0-beta.25_amd64.deb) |
 | Tray icon | yes | StatusNotifier (KDE, GNOME with AppIndicator, Ubuntu) or XEmbed |
 | Wayland | n/a | experimental GNOME 46; separate packages and setup below |
 | macOS | not available | |
 
-[Release notes and testing status](https://github.com/qpd-v/pasteroll/releases/tag/v0.1.0-beta.24) ·
+[Release notes and testing status](https://github.com/qpd-v/pasteroll/releases/tag/v0.1.0-beta.25) ·
 [one SHA256SUMS for all six packages](https://pasteroll.com/downloads/SHA256SUMS)
 
 
@@ -47,8 +47,8 @@ checks, is deferred; this remains experimental. Automated
 headless sessions and synthetic kernel input passed; treat this backend as experimental.
 Other GNOME versions and other Wayland compositors are not supported.
 
-- [GNOME 46 experimental archive](https://pasteroll.com/downloads/pasteroll-0.1.0-beta.24-linux-x86_64-gnome-development.tar.gz)
-- [GNOME 46 experimental Debian/Ubuntu package](https://pasteroll.com/downloads/pasteroll_0.1.0-beta.24_amd64-gnome-development.deb)
+- [GNOME 46 experimental archive](https://pasteroll.com/downloads/pasteroll-0.1.0-beta.25-linux-x86_64-gnome-development.tar.gz)
+- [GNOME 46 experimental Debian/Ubuntu package](https://pasteroll.com/downloads/pasteroll_0.1.0-beta.25_amd64-gnome-development.deb)
 
 The X11 and GNOME Debian packages are alternatives, not coinstallable. The GNOME
 helper stays disabled after a fresh package install. The development suffix identifies
@@ -157,13 +157,13 @@ the experimental packages; it does not indicate broader Wayland compatibility.
 
 ### Windows
 
-1. Download `pasteroll-0.1.0-beta.24-windows-x64-setup.exe` and `SHA256SUMS` from the
-   [beta.21 release](https://github.com/qpd-v/pasteroll/releases/tag/v0.1.0-beta.24) and
+1. Download `pasteroll-0.1.0-beta.25-windows-x64-setup.exe` and `SHA256SUMS` from the
+   [beta.21 release](https://github.com/qpd-v/pasteroll/releases/tag/v0.1.0-beta.25) and
    [verify the checksum](#verify-your-download).
 2. Run the setup wizard. **Only for me** is the default and needs no administrator rights;
    **For all users** needs UAC. Start menu is on by default; desktop shortcut and autostart are off.
 
-For portable use, extract `pasteroll-0.1.0-beta.24-windows-x64-portable.zip` and run `pasteroll.exe`.
+For portable use, extract `pasteroll-0.1.0-beta.25-windows-x64-portable.zip` and run `pasteroll.exe`.
 Its included `portable.txt` keeps application data in the adjacent `data` folder.
 
 > **"Windows protected your PC"**: the beta is **not code-signed yet**, so SmartScreen shows
@@ -174,14 +174,14 @@ Its included `portable.txt` keeps application data in the adjacent `data` folder
 ### Linux
 
 ```sh
-tar xzf pasteroll-0.1.0-beta.24-linux-x86_64.tar.gz
-cd pasteroll-0.1.0-beta.24-linux-x86_64
+tar xzf pasteroll-0.1.0-beta.25-linux-x86_64.tar.gz
+cd pasteroll-0.1.0-beta.25-linux-x86_64
 ./install.sh              # per-user: ~/.local/bin, menu entry and icon
 pasteroll run
 ```
 
 For all users, use `sudo ./install.sh --system`. On Debian/Ubuntu, an alternative is
-`sudo dpkg -i pasteroll_0.1.0-beta.24_amd64.deb`. Neither installer enables autostart.
+`sudo dpkg -i pasteroll_0.1.0-beta.25_amd64.deb`. Neither installer enables autostart.
 Remove an archive install with `./install.sh --uninstall` (add `--system` and sudo for a system
 install), or a Debian package with `sudo dpkg -r pasteroll`. These operations keep history/settings.
 The app's own `install` and `uninstall` commands manage per-user installs only.
@@ -345,7 +345,7 @@ Each release has a `SHA256SUMS` file.
 
 ```powershell
 # Windows
-Get-FileHash .\pasteroll-0.1.0-beta.24-windows-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\pasteroll-0.1.0-beta.25-windows-x64-setup.exe -Algorithm SHA256
 ```
 ```sh
 # Linux
@@ -397,11 +397,40 @@ a modified build as the official one.
 
 ### Image batches and editor navigation
 
+**Image OCR** scans new image clips locally. Type a word from a screenshot into the
+carousel search box to find the image. Open the image viewer menu and choose
+**Recognized text** to read or copy it. Use Settings to turn off the feature or to start,
+cancel, or clear a scan of existing image history. Upgrading does not start a history scan.
+On Linux, install Tesseract and the language data needed for your images.
+
+**Automatic Multi-paste** sends text and attachments separately to chat composers.
+Ctrl+E opens optional modes for individual pastes. A receiving app may accept only
+some content. If an attachment appears to be missing, check the draft before using
+**Retry attachments only** to avoid uploading it twice.
+
 Turn on **Multi-paste** to select several image clips, then press Enter or click the destination.
-The batch offers separate PNG files for attachments and HTML for inline images; the receiving app
-chooses what it accepts. Ctrl+E opens image batch options, including Attachments or Inline images;
-GNOME Wayland offers the selected format. Ctrl+C copies the same batch. Batches support up to 32 images and 24 MB;
-choose images separately from text/file clips. Attachment files are held privately in `paste-cache`
+Text, images, and file clips can be selected together. Press Ctrl+E for batch options:
+
+- **Chat:** pastes text first, then attaches images and files with a second paste. Nothing sends the message.
+- **Inline:** offers ordered text and images as HTML for document editors, with plain-text/file alternatives on Windows and X11.
+- **Files:** attaches the selected images and files without the text clips.
+- **Paths:** saves clipboard images to the image folder from Settings (Desktop by default), then pastes image/file paths without the text clips.
+
+Codex and ChatGPT desktop default to Chat mode. Other apps use Inline for mixed content or Files for
+attachment-only selections. The chosen mode is saved per executable in `paste_modes.txt` beside
+`config.toml`; for browser chat sites, choose Chat explicitly (the setting applies to that browser,
+not an individual website). The destination still decides what it accepts. Ctrl+C copies one
+clipboard payload; it cannot perform the two Chat paste steps for another application.
+
+Chat paste checks the destination and clipboard between steps, waits briefly without holding global
+input capture, and stops if either changes. After an interrupted sequence, reopen the carousel in
+the original destination and right-click a clip → **Retry attachments only** within one minute.
+Check the composer before retrying: sending a paste keystroke does not confirm that an attachment
+was accepted. Chat mode on GNOME requires the updated companion; older versions fail before the
+first paste. Live Codex/browser acceptance must be checked manually.
+
+Attachment batches support up to 32 clips and 24 MB of stored image data. Selected files must still
+exist and be regular files. Generated PNG attachments are held privately in `paste-cache`
 under the app data folder; batches older than seven days are removed when preparing another batch.
 Recipients may accept only some clipboard formats.
 

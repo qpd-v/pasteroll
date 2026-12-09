@@ -197,6 +197,13 @@ pub trait Waker: Send + Sync {
 }
 
 pub trait Platform {
+    /// Optional destination-specific batch preferences in the private data folder.
+    fn batch_modes_path(&self) -> Option<PathBuf> { None }
+    /// A clipboard/focus checkpoint. None refuses a staged paste on this backend.
+    fn paste_checkpoint(&mut self, _target: &Target) -> Option<(u64, u64, u64)> { None }
+    /// Reserve exactly two pastes for one user gesture (Wayland needs explicit authorization).
+    fn begin_paste_sequence(&mut self, _target: &Target) -> bool { true }
+    fn end_paste_sequence(&mut self) {}
     // ---------------------------------------------------------------- targets
     /// The application that has the foreground now, or `None` when there is no suitable target
     /// (our own windows, the taskbar, no foreground at all).

@@ -12,6 +12,7 @@ pub const MOUSE_ACTIVATION: u32 = 16;
 pub const PASTE: u32 = 32;
 pub const VIEWER: u32 = 64;
 pub const SETTINGS: u32 = 128;
+pub const STAGED_PASTE: u32 = 256;
 pub const MAX_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 // Complete viewer dimensions are bounded independently of each D-Bus message.
@@ -77,6 +78,7 @@ impl Capabilities {
     pub fn settings(self) -> bool {
         self.0 & SETTINGS != 0
     }
+    pub fn staged_paste(self) -> bool { self.0 & STAGED_PASTE != 0 }
     pub fn allow_interaction(self, keyboard_opt_in: bool) -> Result<(), Error> {
         if self.mouse_activation() || keyboard_opt_in && self.keyboard_activation() {
             Ok(())

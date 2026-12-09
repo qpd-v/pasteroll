@@ -807,6 +807,15 @@ impl Drop for LinuxPlatform {
 }
 
 impl Platform for LinuxPlatform {
+    fn batch_modes_path(&self) -> Option<PathBuf> { Some(self.db.with_file_name("paste_modes.txt")) }
+
+    fn paste_checkpoint(&mut self, target: &Target) -> Option<(u64, u64, u64)> {
+        if !self.target_is_current(target) { return None; }
+        let owner = self.conn.get_selection_owner(self.atoms.clipboard).ok()?.reply().ok()?.owner;
+        let focus = self.conn.get_input_focus().ok()?.reply().ok()?.focus;
+        Some((u64::from(owner), u64::from(focus), 0))
+    }
+
     fn foreground(&mut self) -> Option<Target> {
         let win = self.active_window()?;
         if win == self.overlay || win == self.helper || win == self.viewer {

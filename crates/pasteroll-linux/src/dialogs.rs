@@ -5,7 +5,7 @@
 
 use pasteroll_app::{SaveChoice, TextRecognizer};
 use pasteroll_core::image::{encode_png, Rgba};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -79,15 +79,36 @@ impl TextRecognizer for Tesseract {
             }
             Err(e) => return Err(format!("Text recognition could not start ({e}).")),
         };
-        // the picture goes through a pipe: it is never written to a file
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(&png);
+        // The child reads a pipe. Drain its output concurrently and enforce a deadline.
+        let mut stdin = child.stdin.take().expect("piped input");
+        let mut stdout = child.stdout.take().expect("piped output");
+        let write = std::thread::spawn(move || {
+            let png = zeroize::Zeroizing::new(png);
+            stdin.write_all(&png)
+        });
+        let read = std::thread::spawn(move || {
+            let mut result = zeroize::Zeroizing::new(Vec::new());
+            (&mut stdout).take(64 * 1024 + 1).read_to_end(&mut result)?;
+            Ok::<_, std::io::Error>(result)
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(status),
+                Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(25)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err("Text recognition timed out.");
+                }
+            }
+        };
+        let input = write.join().map_err(|_| "OCR input failed.")?;
+        let out = read.join().map_err(|_| "OCR output failed.")?.map_err(|_| "OCR output failed.")?;
+        if !status?.success() || input.is_err() || out.len() > 64 * 1024 {
+            return Err("Text recognition failed or exceeded its output limit.".into());
         }
-        let out = child.wait_with_output().map_err(|e| format!("Text recognition failed ({e})."))?;
-        if !out.status.success() {
-            return Err("Text recognition failed.".into());
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        Ok(String::from_utf8_lossy(&out).trim().to_owned())
     }
 }
 

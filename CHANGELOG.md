@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0-beta.25 (Windows and Linux)
+
+- Automatic Multi-paste sends text and attachments in separate steps for chat composers. Ctrl+E offers an optional mode override.
+- New image clips are scanned locally. Search finds the original image by its recognized text, which is also available in the viewer.
+- Image OCR can be disabled in Settings. Scan existing images only starts on demand.
+- History schema v6 stores encrypted OCR results. Back up the history and its key before upgrading if you expect to downgrade.
+- Live destination and OCR acceptance remains a manual check.
+
 ## 0.1.0-beta.24 (Windows and Linux)
 
 - Mouse-wheel up/down zooms the image preview in Advanced Image Paste.

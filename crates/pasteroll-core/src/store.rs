@@ -38,11 +38,12 @@ use std::path::Path;
 use zeroize::Zeroize;
 
 pub mod rolls;
+mod image_ocr;
 pub use rolls::{clean_roll_name, Roll, RollError, RollSide};
 
 /// "CARS" - marks a database as ours.
 const APPLICATION_ID: i64 = 0x4341_5253;
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 const SECS_PER_DAY: i64 = 86_400;
 /// Clips stay in the recycle bin this long before they are removed for good.
 pub const TRASH_DAYS: i64 = 30;
@@ -254,6 +255,13 @@ CREATE TABLE IF NOT EXISTS meta(
 );
 -- Derived data: a small sealed preview picture per image clip, so scrolling never has to decode
 -- the full image. Removed with its clip; dropped (and rebuilt on demand) when the key rotates.
+CREATE TABLE IF NOT EXISTS image_ocr(
+    id INTEGER PRIMARY KEY, status INTEGER NOT NULL, body BLOB
+);
+CREATE TRIGGER IF NOT EXISTS image_ocr_cleanup AFTER DELETE ON clips
+BEGIN
+    DELETE FROM image_ocr WHERE id = old.id;
+END;
 CREATE TABLE IF NOT EXISTS thumbs(
     id   INTEGER PRIMARY KEY,
     body BLOB NOT NULL
@@ -328,7 +336,7 @@ impl Store {
                      PRAGMA user_version = 5;
                      COMMIT;",
                 )?;
-            } else if version != SCHEMA_VERSION {
+            } else if version != 5 && version != SCHEMA_VERSION {
                 return Err(StoreError::Schema(version));
             }
         } else {
@@ -365,7 +373,7 @@ impl Store {
 
     fn recount(&mut self) -> Result<(), StoreError> {
         let (count, bytes): (i64, i64) = self.conn.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM clips WHERE pinned = 0 AND NOT EXISTS(SELECT 1 FROM roll_clips WHERE roll_clips.clip_id = clips.id) AND trashed IS NULL",
+            "SELECT COUNT(*), COALESCE(SUM(size + COALESCE((SELECT length(body) FROM image_ocr WHERE image_ocr.id = clips.id), 0)), 0) FROM clips WHERE pinned = 0 AND NOT EXISTS(SELECT 1 FROM roll_clips WHERE roll_clips.clip_id = clips.id) AND trashed IS NULL",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
@@ -399,7 +407,7 @@ impl Store {
 
     /// Inserts a clip, or moves an identical existing one back to the top (re-sealing its body, so a
     /// corrupted body is replaced by the fresh copy). Returns its id.
-    fn add(&mut self, kind: Kind, plain: &[u8], record: Record, now: i64) -> Result<i64, StoreError> {
+    fn add(&mut self, kind: Kind, plain: &[u8], record: Record, now: i64, queue_ocr: bool) -> Result<i64, StoreError> {
         if plain.len() as u64 > self.limits.max_clip_bytes {
             return Err(StoreError::TooLarge);
         }
@@ -423,9 +431,9 @@ impl Store {
         if !Self::key_current(&tx, &self.vault)? {
             return Err(StoreError::StaleKey);
         }
-        let existing: Option<(i64, i64, i64, Option<i64>)> = tx
-            .query_row("SELECT id, size, pinned, trashed FROM clips WHERE hash = ?1", [&hash[..]], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        let existing: Option<(i64, i64, i64, Option<i64>, Vec<u8>)> = tx
+            .query_row("SELECT id, size, pinned, trashed, uid FROM clips WHERE hash = ?1", [&hash[..]], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })
             .optional()?;
         let max: Option<f64> = tx.query_row("SELECT MAX(ord) FROM clips", [], |r| r.get(0))?;
@@ -439,7 +447,8 @@ impl Store {
         };
         let mut restored = false;
         let (id, delta_count, delta_bytes) = match existing {
-            Some((id, old_size, pinned, trashed)) => {
+            Some((id, old_size, pinned, trashed, old_uid)) => {
+                Self::reseal_ocr(&tx, id, &self.vault, &old_uid, &self.vault, &uid)?;
                 // copying a binned clip again brings it back (as a fresh, unpinned clip)
                 restored = trashed.is_some();
                 tx.execute(
@@ -458,6 +467,9 @@ impl Store {
                 (tx.last_insert_rowid(), 1, size)
             }
         };
+        if queue_ocr {
+            tx.execute("INSERT OR IGNORE INTO image_ocr(id,status) VALUES(?1,0)", [id])?;
+        }
         tx.commit()?;
         if restored {
             self.recount()?;
@@ -475,12 +487,12 @@ impl Store {
 
     /// As [`Store::add_text`], remembering the program the copy came from.
     pub fn add_text_from(&mut self, text: &str, now: i64, source: Option<&str>) -> Result<i64, StoreError> {
-        self.add(Kind::Text, text.as_bytes(), Record::for_text(text).with_origin(now, source), now)
+        self.add(Kind::Text, text.as_bytes(), Record::for_text(text).with_origin(now, source), now, false)
     }
 
     /// A multi-paste: the text of `clips` clips joined, kept as one text clip that says so.
     pub fn add_joined_text(&mut self, text: &str, now: i64, clips: usize) -> Result<i64, StoreError> {
-        self.add(Kind::Text, text.as_bytes(), Record::for_joined_text(text, clips).with_origin(now, None), now)
+        self.add(Kind::Text, text.as_bytes(), Record::for_joined_text(text, clips).with_origin(now, None), now, false)
     }
 
     pub fn add_image_png(&mut self, png: &[u8], now: i64) -> Result<i64, StoreError> {
@@ -488,8 +500,12 @@ impl Store {
     }
 
     pub fn add_image_png_from(&mut self, png: &[u8], now: i64, source: Option<&str>) -> Result<i64, StoreError> {
+        self.capture_image(png, now, source, false)
+    }
+
+    pub fn capture_image(&mut self, png: &[u8], now: i64, source: Option<&str>, queue_ocr: bool) -> Result<i64, StoreError> {
         let (w, h) = png_dimensions(png).unwrap_or((0, 0));
-        let id = self.add(Kind::Image, png, Record::for_image(w, h).with_origin(now, source), now)?;
+        let id = self.add(Kind::Image, png, Record::for_image(w, h).with_origin(now, source), now, queue_ocr)?;
         // the preview picture is made now, off the scrolling path (a copy that was already stored
         // keeps the one it has)
         if self.thumb(id)?.is_none() {
@@ -533,7 +549,7 @@ impl Store {
     }
 
     pub fn add_files_from(&mut self, paths: &[String], now: i64, source: Option<&str>) -> Result<i64, StoreError> {
-        self.add(Kind::Files, paths.join("\n").as_bytes(), Record::for_files(paths).with_origin(now, source), now)
+        self.add(Kind::Files, paths.join("\n").as_bytes(), Record::for_files(paths).with_origin(now, source), now, false)
     }
 
     // ------------------------------------------------------------------ limits
@@ -558,7 +574,7 @@ impl Store {
         while self.count > max_c || self.bytes > max_b {
             let batch: Vec<(i64, i64)> = {
                 let mut stmt = self.conn.prepare_cached(
-                    "SELECT id, size FROM clips WHERE pinned = 0 AND NOT EXISTS(SELECT 1 FROM roll_clips WHERE roll_clips.clip_id = clips.id) AND trashed IS NULL ORDER BY ord ASC, id ASC LIMIT 256",
+                    "SELECT id, size + COALESCE((SELECT length(body) FROM image_ocr WHERE image_ocr.id = clips.id), 0) FROM clips WHERE pinned = 0 AND NOT EXISTS(SELECT 1 FROM roll_clips WHERE roll_clips.clip_id = clips.id) AND trashed IS NULL ORDER BY ord ASC, id ASC LIMIT 256",
                 )?;
                 let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
                 rows.collect::<Result<_, _>>()?
@@ -593,6 +609,7 @@ impl Store {
     /// give freed pages back. Run at startup and periodically. Returns how many clips were removed.
     pub fn maintain(&mut self, now: i64) -> Result<usize, StoreError> {
         let mut removed = 0usize;
+        self.recount()?;
         if let Some(days) = self.limits.max_age_days {
             let cutoff = day(now) - i64::from(days);
             removed += self.conn.execute(
@@ -614,7 +631,7 @@ impl Store {
         let cutoff = limits.max_age_days.map(|d| day(now) - i64::from(d));
         let mut stmt = self
             .conn
-            .prepare("SELECT size, touched_day FROM clips WHERE pinned = 0 AND NOT EXISTS(SELECT 1 FROM roll_clips WHERE roll_clips.clip_id = clips.id) AND trashed IS NULL ORDER BY ord ASC, id ASC")?;
+            .prepare("SELECT size + COALESCE((SELECT length(body) FROM image_ocr WHERE image_ocr.id = clips.id), 0), touched_day FROM clips WHERE pinned = 0 AND NOT EXISTS(SELECT 1 FROM roll_clips WHERE roll_clips.clip_id = clips.id) AND trashed IS NULL ORDER BY ord ASC, id ASC")?;
         let rows: Vec<(i64, i64)> =
             stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
         let mut plan = PrunePlan::default();
@@ -712,15 +729,19 @@ impl Store {
 
     /// The newest `limit` clips' search records, newest first (bounds the index's memory).
     pub fn search_rows_newest(&self, limit: usize) -> Result<Vec<SearchRow>, StoreError> {
-        self.rows_where("trashed IS NULL", limit)
+        self.rows_where("trashed IS NULL", limit, false)
     }
 
     /// Search records of the clips in the recycle bin, newest first.
     pub fn trash_rows(&self) -> Result<Vec<SearchRow>, StoreError> {
-        self.rows_where("trashed IS NOT NULL", i64::MAX as usize)
+        self.rows_where("trashed IS NOT NULL", i64::MAX as usize, false)
     }
 
-    fn rows_where(&self, cond: &str, limit: usize) -> Result<Vec<SearchRow>, StoreError> {
+    pub fn search_rows_with_ocr(&self, limit: usize, ocr: bool) -> Result<Vec<SearchRow>, StoreError> {
+        self.rows_where("trashed IS NULL", limit, ocr)
+    }
+
+    fn rows_where(&self, cond: &str, limit: usize, ocr: bool) -> Result<Vec<SearchRow>, StoreError> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT id, ord, kind, pinned, uid, search FROM clips WHERE {cond} ORDER BY ord DESC, id DESC LIMIT ?1"
         ))?;
@@ -728,9 +749,20 @@ impl Store {
             Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, Vec<u8>>(4)?, r.get::<_, Vec<u8>>(5)?))
         })?;
         let mut out = Vec::new();
+        let mut budget = 16 * 1024 * 1024;
         for row in rows {
             let (id, order, kind, pinned, uid, sealed) = row?;
-            if let Some(rec) = self.open_record(&uid, &sealed) {
+            if let Some(mut rec) = self.open_record(&uid, &sealed) {
+                if ocr && budget > 0 && Kind::from_i64(kind) == Kind::Image {
+                    if let Some(mut recognized) = self.recognized_text(id).ok().flatten() {
+                        if recognized.len() <= budget {
+                            budget -= recognized.len();
+                            rec.text.push('\n');
+                            rec.text.push_str(&recognized);
+                        }
+                        recognized.zeroize();
+                    }
+                }
                 out.push(SearchRow { id, order, kind: Kind::from_i64(kind), pinned: pinned != 0, text: rec.text });
             }
         }
@@ -793,7 +825,7 @@ impl Store {
     pub fn delete(&mut self, id: i64) -> Result<bool, StoreError> {
         let row: Option<(i64, i64, Option<i64>)> = self
             .conn
-            .query_row("SELECT size, pinned, trashed FROM clips WHERE id = ?1", [id], |r| {
+            .query_row("SELECT size + COALESCE((SELECT length(body) FROM image_ocr WHERE image_ocr.id = clips.id), 0), pinned, trashed FROM clips WHERE id = ?1", [id], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })
             .optional()?;
@@ -901,7 +933,7 @@ impl Store {
     pub fn set_pinned(&mut self, id: i64, want: bool) -> Result<PinResult, StoreError> {
         let row: Option<(i64, i64)> = self
             .conn
-            .query_row("SELECT size, pinned FROM clips WHERE id = ?1 AND trashed IS NULL", [id], |r| {
+            .query_row("SELECT size + COALESCE((SELECT length(body) FROM image_ocr WHERE image_ocr.id = clips.id), 0), pinned FROM clips WHERE id = ?1 AND trashed IS NULL", [id], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })
             .optional()?;
@@ -1104,6 +1136,7 @@ impl Store {
             let new_hash = new_vault.fingerprint(kind as u8, plain);
             padded_body.zeroize();
             padded_search.zeroize();
+            Self::reseal_ocr(&tx, id, &self.vault, &uid, &new_vault, &new_uid)?;
             // the preview picture is bound to the clip's identity: re-seal it under the new one
             let thumb: Option<Vec<u8>> =
                 tx.query_row("SELECT body FROM thumbs WHERE id = ?1", [id], |r| r.get(0)).optional()?;

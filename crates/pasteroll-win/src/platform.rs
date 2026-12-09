@@ -192,6 +192,27 @@ impl WinPlatform {
 }
 
 impl Platform for WinPlatform {
+    fn batch_modes_path(&self) -> Option<PathBuf> {
+        self.db.as_ref().map(|db| db.with_file_name("paste_modes.txt"))
+    }
+
+    fn paste_checkpoint(&mut self, target: &Target) -> Option<(u64, u64, u64)> {
+        if !self.target_is_current(target) || unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) } < 0 { return None; }
+        let thread = unsafe { GetWindowThreadProcessId(HWND(target.id as usize as *mut _), None) };
+        let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        unsafe { GetGUIThreadInfo(thread, &mut info).ok()?; }
+        Some((unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() } as u64, info.hwndFocus.0 as usize as u64, crate::hooks::paste_activity()))
+    }
+
+    fn begin_paste_sequence(&mut self, _target: &Target) -> bool {
+        if let Some(hooks) = &self.hooks { hooks.monitor_paste(true); }
+        true
+    }
+
+    fn end_paste_sequence(&mut self) {
+        if let Some(hooks) = &self.hooks { hooks.monitor_paste(false); }
+    }
+
     fn foreground(&mut self) -> Option<Target> {
         let root = root_of(unsafe { GetForegroundWindow() });
         if root.0.is_null()

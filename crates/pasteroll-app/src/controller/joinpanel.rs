@@ -6,6 +6,7 @@
 //! clips still chosen. The last choices are kept until Pasteroll is restarted.
 
 use super::*;
+use crate::batchpaste::BatchMode;
 use pasteroll_render::{PanelGroup, PanelHit, PanelView};
 
 /// The most text that is joined and pasted (or copied) at once.
@@ -169,6 +170,8 @@ fn preview_of(text: &str) -> String {
 pub(super) struct JoinPanel {
     pub opts: JoinOptions,
     images: Option<Vec<i64>>,
+    batch_mode: BatchMode,
+    remember: bool,
     pieces: Pieces,
     order_ids: Vec<i64>,
     /// A group (0 to 2), then Paste, Copy, Cancel.
@@ -187,6 +190,15 @@ impl JoinPanel {
 
     /// Option `option` of group `group` (what the chips show, in order).
     fn choose(&mut self, group: usize, option: usize) {
+        if self.images.is_some() {
+            match group {
+                0 => self.batch_mode = BatchMode::ALL[option.min(BatchMode::ALL.len() - 1)],
+                1 => self.remember = option == 1,
+                2 => self.opts.order = Order::ALL[option.min(Order::ALL.len() - 1)],
+                _ => {}
+            }
+            return;
+        }
         match group {
             0 => self.opts.sep = Sep::ALL[option.min(Sep::ALL.len() - 1)],
             1 => self.opts.style = Style::ALL[option.min(Style::ALL.len() - 1)],
@@ -195,8 +207,8 @@ impl JoinPanel {
     }
 
     fn selected(&self, group: usize) -> (usize, usize) {
-        if self.images.is_some() && group==0 {return (usize::from(self.opts.sep!=Sep::Line),2);}
-        if self.images.is_some() && group==1 {return (0,1);}
+        if self.images.is_some() && group==0 {return (BatchMode::ALL.iter().position(|m| *m == self.batch_mode).unwrap_or(0),BatchMode::ALL.len());}
+        if self.images.is_some() && group==1 {return (usize::from(self.remember),2);}
         match group {
             0 => (Sep::ALL.iter().position(|s| *s == self.opts.sep).unwrap_or(0), Sep::ALL.len()),
             1 => (Style::ALL.iter().position(|s| *s == self.opts.style).unwrap_or(0), Style::ALL.len()),
@@ -220,14 +232,20 @@ impl JoinPanel {
     pub(super) fn view(&self) -> PanelView {
         if let Some(ids)=&self.images {
             return PanelView {
-                title:format!("Paste {} images",ids.len()),
+                title:format!("Paste {} clips",ids.len()),
                 groups:vec![
-                    PanelGroup{label:"Paste as".into(),options:vec!["Attachments".into(),"Inline images".into()],selected:usize::from(self.opts.sep!=Sep::Line)},
-                    PanelGroup{label:"Images".into(),options:vec!["Separate images".into()],selected:0},
+                    PanelGroup{label:"Paste as".into(),options:vec!["Auto".into(),"Chat".into(),"Inline".into(),"Files".into(),"Paths".into()],selected:self.selected(0).0},
+                    PanelGroup{label:"Remember".into(),options:vec!["This paste".into(),"For this app".into()],selected:usize::from(self.remember)},
                     PanelGroup{label:"Order".into(),options:Order::ALL.iter().map(|o|o.label().into()).collect(),selected:self.selected(2).0},
                 ],
-                preview:"Attachments work with file uploads and chat composers. Inline images use HTML for document editors.".into(),
-                note:"The receiving app chooses what it accepts. GNOME uses the format selected here.".into(),
+                preview:match self.batch_mode {
+                    BatchMode::Auto => "Choose delivery for the destination and include all selected clips.",
+                    BatchMode::Chat => "Paste text first, then attach images and files. Nothing is sent. Copy alone cannot perform both steps.",
+                    BatchMode::Inline => "Offer ordered text and images as rich content for document editors. Other selected files are also available as attachments.",
+                    BatchMode::Files => "Attach selected images and files. Text clips are not included in this mode.",
+                    BatchMode::Paths => "Save clipboard images to your image save folder and paste image/file paths. Text clips are not included.",
+                }.into(),
+                note:self.note.clone().unwrap_or_else(|| "The destination app chooses which content it accepts.".into()),
                 focus:self.focus,hover:self.hover,
             };
         }
@@ -312,16 +330,12 @@ impl Controller {
             self.flash("Choose two or more text clips first (Ctrl+click text, or Shift+Down)", now);
             return;
         }
-        let all_images = picks.iter().all(|id| self.store.borrow().kind(*id).ok().flatten() == Some(Kind::Image));
-        if all_images {
+        if self.attachments_chosen(&picks) {
+            let batch_mode = BatchMode::Auto;
             if let Some(o)=self.open.as_mut() {
-                o.ui.join=Some(JoinPanel{opts:JoinOptions::default(),images:Some(picks),pieces:Pieces{items:vec![],skipped:0,unreadable:0},order_ids:vec![],focus:0,hover:None,note:None});
+                o.ui.join=Some(JoinPanel{opts:JoinOptions::default(),images:Some(picks),batch_mode,remember:false,pieces:Pieces{items:vec![],skipped:0,unreadable:0},order_ids:vec![],focus:0,hover:None,note:None});
             }
             self.dirty=true;return;
-        }
-        if self.images_chosen(&picks) {
-            self.start_image_batch(p, picks, false, false);
-            return;
         }
         let pieces = match self.load_pieces(&picks, p.line_break()) {
             Ok(pieces) if pieces.items.len() >= 2 => pieces,
@@ -339,7 +353,7 @@ impl Controller {
         if let Some(o) = self.open.as_mut() {
             o.ui.menu = None;
             o.ui.dropdown_open = false;
-            o.ui.join = Some(JoinPanel { images:None, opts, pieces, order_ids, focus: 0, hover: None, note: None });
+            o.ui.join = Some(JoinPanel { images:None, batch_mode:BatchMode::Inline, remember:false, opts, pieces, order_ids, focus: 0, hover: None, note: None });
         }
         self.withdraw_warning();
         self.dirty = true;
@@ -447,14 +461,25 @@ impl Controller {
     }
 
     fn join_images(&mut self,p:&mut dyn Platform,copy:bool)->bool {
-        let Some((mut ids,opts))=self.open.as_ref().and_then(|o|o.ui.join.as_ref()).and_then(|j|j.images.clone().map(|ids|(ids,j.opts))) else{return false;};
+        let Some((mut ids,opts,mode,remember))=self.open.as_ref().and_then(|o|o.ui.join.as_ref()).and_then(|j|j.images.clone().map(|ids|(ids,j.opts,j.batch_mode,j.remember))) else{return false;};
+        if let Some(target) = self.batch_target(p).filter(|t| remember && !copy && !matches!(
+            t.exe.to_ascii_lowercase().trim_end_matches(".exe"), "chrome" | "msedge" | "firefox" | "brave" | "chromium" | "vivaldi" | "opera"
+        )) {
+            if let Some(path) = p.batch_modes_path() {
+                if let Err(why) = mode.save(&path, &target.exe) {
+                    if let Some(j) = self.open.as_mut().and_then(|o| o.ui.join.as_mut()) { j.note = Some(why); }
+                    self.dirty = true;
+                    return true;
+                }
+            }
+        }
         if opts.order!=Order::Chosen {
             let order=self.history_ids();
             ids.sort_by_key(|id|order.iter().position(|i|i==id).unwrap_or(usize::MAX));
             if opts.order==Order::Oldest {ids.reverse();}
         }
         self.close_join_panel();
-        self.start_image_batch(p,ids,copy,opts.sep!=Sep::Line);
+        self.start_batch_with_mode(p,ids,copy,mode);
         true
     }
 

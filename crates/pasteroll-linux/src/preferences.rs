@@ -9,6 +9,7 @@ pub fn state(db: &Path, store: &Store) -> Result<String, String> {
     Ok(json::stringify(&object(vec![
         ("version", string(env!("CARGO_PKG_VERSION"))),
         ("mode", string(c.mode.key())),
+        ("image_ocr", Json::Bool(c.image_ocr)),
         ("left", Json::Bool(c.rolls.left)), ("right", Json::Bool(c.rolls.right)),
         ("most_used", Json::Bool(c.rolls.most_used)), ("images", Json::Bool(c.rolls.images)),
         ("left_key", string(c.rolls.left_key.map(|k| k.text()).unwrap_or_default())),
@@ -21,6 +22,18 @@ pub fn state(db: &Path, store: &Store) -> Result<String, String> {
             ("side", string(r.side.label())), ("pos", Json::Number(r.pos as f64)),
         ])).collect())),
     ])))
+}
+
+pub fn ocr_command(input: &str) -> Option<&'static str> {
+    if input.len() > 16_384 { return None; }
+    let json = json::parse(input).ok()?;
+    match json.get("command")?.as_str()? {
+        "ocr_scan" => Some("ocr_scan"),
+        "ocr_cancel" => Some("ocr_cancel"),
+        "ocr_status" => Some("ocr_status"),
+        "ocr_clear" if json.get("confirmed").and_then(Json::as_bool) == Some(true) => Some("ocr_clear"),
+        _ => None,
+    }
 }
 
 fn text<'a>(j: &'a Json, key: &str) -> Result<&'a str, String> {
@@ -42,7 +55,7 @@ pub fn apply(db: &Path, store: &mut Store, input: &str) -> Result<(), String> {
                     saved = config::set_value(&saved, key, "").map_err(|e| e.join("; "))?;
                 }
             }
-            for (field, key) in [("mode", "mode"), ("left", "rolls.left_roll"), ("right", "rolls.right_roll"),
+            for (field, key) in [("image_ocr", "image_ocr"), ("mode", "mode"), ("left", "rolls.left_roll"), ("right", "rolls.right_roll"),
                 ("most_used", "rolls.most_used"), ("images", "rolls.images"),
                 ("left_key", "rolls.roll_left_key"), ("right_key", "rolls.roll_right_key"),
                 ("save_key", "rolls.save_key"),
@@ -96,11 +109,12 @@ pub struct Editor {
     pub focus: u32,
     pub status: String,
     pub confirming: bool,
+    confirming_ocr: bool,
 }
 
 impl Editor {
     pub fn new(state: &str) -> Result<Self, String> {
-        Ok(Self { data: json::parse(state)?, selected: None, entry: String::new(), focus: 0, status: String::new(), confirming: false })
+        Ok(Self { data: json::parse(state)?, selected: None, entry: String::new(), focus: 0, status: String::new(), confirming: false, confirming_ocr: false })
     }
     fn value(&self, key: &str) -> String { self.data.get(key).and_then(Json::as_str).unwrap_or("").into() }
     fn set(&mut self, key: &str, value: Json) {
@@ -132,7 +146,12 @@ impl Editor {
         for (i,label) in ["Left","Right","Up","Down","Remove"].iter().enumerate() { add(44+i as u32,16.+i as f32*98.,534.,94.,28.,label.to_string(),WKind::Button{primary:false}); }
         add(0,16.,574.,488.,50.,"Removing a roll returns its clips to Main. Agent sharing is managed with pasteroll brain and pasteroll mcp-config.".into(),WKind::Note);
         add(50,16.,636.,240.,30.,if self.confirming {"Confirm clear (keeps favorites)"} else {"Clear history…"}.into(),WKind::Button{primary:false});
-        add(0,16.,678.,488.,52.,self.status.clone(),WKind::Note);
+        add(53,16.,674.,116.,30.,"Image OCR".into(),WKind::Check { checked: self.data.get("image_ocr").and_then(Json::as_bool).unwrap_or(true) });
+        add(54,140.,674.,158.,30.,"Scan existing images".into(),WKind::Button { primary:false });
+        add(55,306.,674.,92.,30.,"Cancel scan".into(),WKind::Button { primary:false });
+        add(56,406.,674.,98.,30.,if self.confirming_ocr { "Confirm clear" } else { "Clear OCR..." }.into(),WKind::Button { primary:false });
+        add(57,16.,744.,118.,32.,"OCR status".into(),WKind::Button { primary:false });
+        add(0,16.,710.,488.,32.,self.status.clone(),WKind::Note);
         add(51,314.,744.,94.,32.,"Save".into(),WKind::Button{primary:true});
         add(52,410.,744.,94.,32.,"Back".into(),WKind::Button{primary:false});
         UiView {size:(520.,792.),chrome:Chrome::Window,widgets:w,hover:None}
@@ -143,6 +162,7 @@ impl Editor {
         self.focus=if matches!(id,20..=23|41) {id} else {0};
         self.status.clear();
         if id!=50 { self.confirming=false; }
+        if id!=56 { self.confirming_ocr=false; }
         match id {
             1 => self.set("mode",string(if self.value("mode")=="no-bloat" {"complete"} else {"no-bloat"})),
             10..=13 => { let key=["left","right","most_used","images"][(id-10) as usize]; let value=self.data.get(key).and_then(Json::as_bool).unwrap_or(false); self.set(key,Json::Bool(!value)); }
@@ -154,6 +174,19 @@ impl Editor {
                 return Some(json::stringify(&object(vec![("command",string(command)),("name",string(&self.entry)),("id",roll)])));
             }
             50 => { if self.confirming { self.confirming=false; return Some("{\"command\":\"clear\",\"confirmed\":true}".into()); } self.confirming=true; }
+            53 => {
+                let enabled = self.data.get("image_ocr").and_then(Json::as_bool).unwrap_or(true);
+                return Some(json::stringify(&object(vec![("command",string("settings")),("image_ocr",Json::Bool(!enabled))])));
+            }
+            54 => return Some(json::stringify(&object(vec![("command",string("ocr_scan"))]))),
+            55 => return Some(json::stringify(&object(vec![("command",string("ocr_cancel"))]))),
+            56 => {
+                if self.confirming_ocr {
+                    return Some(json::stringify(&object(vec![("command",string("ocr_clear")),("confirmed",Json::Bool(true))])));
+                }
+                self.confirming_ocr=true;
+            }
+            57 => return Some(json::stringify(&object(vec![("command",string("ocr_status"))]))),
             51 => { let mut j=self.data.clone(); if let Json::Object(v)=&mut j { v.push(("command".into(),string("settings"))); } return Some(json::stringify(&j)); }
             _=>{}
         }

@@ -453,6 +453,14 @@ impl Client {
         })
     }
 
+    pub fn arm_paste_sequence(&self, generation: u64, id: u64, pid: u32) -> Result<bool, Error> {
+        self.proxy()?.call("ArmPasteSequence", &(generation, id, pid)).map_err(transport)
+    }
+
+    pub fn cancel_paste_sequence(&self) {
+        if let Ok(proxy) = self.proxy() { let _: Result<(), _> = proxy.call("CancelPasteSequence", &()); }
+    }
+
     pub fn send_paste(
         &self,
         generation: u64,

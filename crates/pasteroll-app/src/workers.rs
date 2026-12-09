@@ -71,6 +71,7 @@ pub struct Workers {
     ingest_tx: Option<Sender<IngestJob>>,
     copy_policy: IngestPolicy,
     /// Counts clips the ingest worker has stored (the controller notices changes on a wake).
+    pub ocr_enabled: Arc<AtomicBool>,
     pub ingested: Arc<std::sync::atomic::AtomicU64>,
     pub copied: Arc<std::sync::atomic::AtomicU64>,
     preview_tx: Option<Sender<PreviewJob>>,
@@ -132,6 +133,7 @@ impl Workers {
         let ingested = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let copied = Arc::new(std::sync::atomic::AtomicU64::new(0));
 
+        let ocr_enabled = Arc::new(AtomicBool::new(false));
         let copy_policy = policy.clone();
         let ingest_tx = {
             let mut source = source;
@@ -143,6 +145,7 @@ impl Workers {
             let log = log.clone();
             let (ingested, waker) = (ingested.clone(), waker.clone());
             let copied = copied.clone();
+            let image_ocr = ocr_enabled.clone();
             threads.push(std::thread::spawn(move || {
                 let mut store = match factory() {
                     Ok(s) => s,
@@ -207,7 +210,7 @@ impl Workers {
                             r
                         }
                         Ok(Captured::Image(mut png)) => {
-                            let r = store.add_image_png_from(&png, now_secs(), app);
+                            let r = store.capture_image(&png, now_secs(), app, image_ocr.load(Ordering::SeqCst));
                             png.zeroize();
                             r
                         }
@@ -283,7 +286,7 @@ impl Workers {
             }));
         }
 
-        Workers { ingest_tx, copy_policy, ingested, copied, preview_tx: Some(ptx), threads, preview_rx: rrx }
+        Workers { ingest_tx, copy_policy, ocr_enabled, ingested, copied, preview_tx: Some(ptx), threads, preview_rx: rrx }
     }
 
     pub fn clipboard_changed(&self) {

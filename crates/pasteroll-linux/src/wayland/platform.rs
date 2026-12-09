@@ -26,6 +26,7 @@ struct AuthorizedPaste {
     generation: u64,
     target: Target,
     expires: Option<Instant>,
+    remaining: u8,
 }
 
 pub struct GnomePlatform {
@@ -304,6 +305,29 @@ impl GnomePlatform {
 }
 
 impl Platform for GnomePlatform {
+    fn batch_modes_path(&self) -> Option<PathBuf> { Some(self.db.with_file_name("paste_modes.txt")) }
+
+    fn paste_checkpoint(&mut self, target: &Target) -> Option<(u64, u64, u64)> {
+        if !self.target_is_current(target) { return None; }
+        let snapshot = self.client.snapshot().ok()?;
+        let context = self.client.context().ok()?;
+        Some((snapshot.sequence, context.id, 0))
+    }
+
+    fn begin_paste_sequence(&mut self, target: &Target) -> bool {
+        if !self.client.capabilities.staged_paste() { return false; }
+        let Some(auth) = self.authorized.as_mut() else { return false; };
+        if auth.target != *target || self.client.arm_paste_sequence(auth.generation, target.id, target.pid) != Ok(true) { return false; }
+        auth.remaining = 2;
+        auth.expires = Some(Instant::now() + PASTE_WINDOW);
+        true
+    }
+
+    fn end_paste_sequence(&mut self) {
+        self.authorized = None;
+        self.client.cancel_paste_sequence();
+    }
+
     fn foreground(&mut self) -> Option<Target> {
         let context = match self.client.context() {
             Ok(context) => context,
@@ -317,7 +341,7 @@ impl Platform for GnomePlatform {
         self.session_target = target.clone();
         if self.kept {
             self.authorized = target.clone().map(|target| AuthorizedPaste {
-                generation: self.generation, target, expires: Some(Instant::now() + PASTE_WINDOW),
+                generation: self.generation, target, expires: Some(Instant::now() + PASTE_WINDOW), remaining: 1,
             });
         }
         target
@@ -631,6 +655,7 @@ impl Platform for GnomePlatform {
                         generation,
                         target,
                         expires: None,
+                        remaining: 1,
                     });
                 }
                 Err(e) => self.log(&format!("could not start GNOME input: {e}")),
@@ -735,6 +760,7 @@ impl Platform for GnomePlatform {
                     generation: self.generation,
                     target: target.clone(),
                     expires: None,
+                    remaining: 1,
                 });
                 ClickPoll::Target(target)
             }
@@ -757,7 +783,7 @@ impl Platform for GnomePlatform {
     }
 
     fn send_paste(&mut self, key: PasteKey) -> bool {
-        let Some(auth) = self.authorized.take() else {
+        let Some(mut auth) = self.authorized.take() else {
             self.log("paste refused: no authorized target");
             return false;
         };
@@ -789,7 +815,13 @@ impl Platform for GnomePlatform {
             .client
             .send_paste(auth.generation, auth.target.id, auth.target.pid, chord(key))
         {
-            Ok(true) => true,
+            Ok(true) => {
+                if auth.remaining > 1 {
+                    auth.remaining -= 1;
+                    self.authorized = Some(auth);
+                }
+                true
+            },
             Ok(false) => {
                 self.log("paste was rejected by the companion");
                 false

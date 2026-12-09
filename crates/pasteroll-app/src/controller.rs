@@ -18,6 +18,7 @@ mod joinpanel;
 mod keep;
 mod multi;
 mod imagebatch;
+mod image_ocr;
 mod pins;
 mod rolls;
 mod viewer;
@@ -340,6 +341,8 @@ pub struct Controller {
     /// Set while a multi-paste is being pasted: how many clips went into the text (see `multi.rs`).
     joined_paste: Option<usize>,
     image_batch: Option<imagebatch::Pending>,
+    staged_paste: Option<imagebatch::Staged>,
+    attachment_retry: Option<imagebatch::Retry>,
     /// The choices last made on the multi-paste options card (kept until Pasteroll restarts).
     join_last: joinpanel::JoinOptions,
     preview_gen: u64,
@@ -350,6 +353,7 @@ pub struct Controller {
     /// Where the pointer last was over the viewer (screen px): wheel zoom centres on it.
     last_pointer: (i32, i32),
     ocr: Option<Arc<dyn TextRecognizer>>,
+    saved_ocr: image_ocr::SavedOcr,
     ocr_request: u64,
     ocr_jobs: Arc<std::sync::atomic::AtomicUsize>,
     waker: Arc<dyn Waker>,
@@ -452,6 +456,7 @@ impl Controller {
         log: Logger,
     ) -> Controller {
         let paused = policy.paused.clone();
+        let saved_ocr = image_ocr::SavedOcr::new(factory.clone());
         let workers = Workers::start(factory, waker.clone(), source, policy, log);
         let (ocr_tx, ocr_rx) = std::sync::mpsc::channel();
         let (edit_tx, edit_rx) = std::sync::mpsc::channel();
@@ -477,6 +482,8 @@ impl Controller {
             row_cache: HashMap::new(),
             joined_paste: None,
             image_batch: None,
+            staged_paste: None,
+            attachment_retry: None,
             join_last: joinpanel::JoinOptions::default(),
             preview_gen: 0,
             overlay: OverlayInfo::new(1.0, (WIDTH as u32, HEIGHT as u32)),
@@ -484,6 +491,7 @@ impl Controller {
             viewer: None,
             last_pointer: (0, 0),
             ocr: None,
+            saved_ocr,
             ocr_request: 0,
             ocr_jobs: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             waker,
@@ -634,10 +642,20 @@ impl Controller {
 
     pub fn handle(&mut self, p: &mut dyn Platform, ev: Event) {
         let now = p.now_ms();
+        if matches!(ev, Event::Tick | Event::Wake) { self.poll_saved_ocr(p, now); }
+        self.expire_attachment_retry(now);
         // Processing an event proves the UI thread is alive just as a tick does; under key repeat
         // the timer message can be starved by the posted ones.
         if !matches!(ev, Event::Tick) {
             p.heartbeat();
+        }
+        if self.staged_paste.is_some() {
+            if matches!(ev, Event::Activate | Event::BrowseAt(..) | Event::Key(Key::Escape, _) | Event::ClickCancel(_)) {
+                self.stop_staged_paste(p, "Text paste sent; attachments cancelled. Right-click a clip to retry attachments.");
+            } else {
+                self.poll_staged_paste(p, now);
+                if !matches!(ev, Event::Tick | Event::Wake) { return; }
+            }
         }
         if self.image_batch.is_some() {
             if matches!(ev,Event::Key(Key::Escape,_)|Event::ClickCancel(_)|Event::Activate|Event::BrowseAt(..)) {
@@ -1186,7 +1204,7 @@ impl Controller {
         } else {
             if open.index.is_none() {
                 p.heartbeat();
-                let rows = self.store.borrow().search_rows_newest(INDEX_MAX_CLIPS);
+                let rows = self.store.borrow().search_rows_with_ocr(INDEX_MAX_CLIPS, self.saved_ocr.enabled);
                 p.heartbeat();
                 match rows {
                     Ok(rows) => open.index = Some(SearchIndex::from_rows(rows)),
@@ -2495,12 +2513,21 @@ impl Controller {
             vm.picked = ids.iter().map(|id| picks.contains(id)).collect();
             vm.menu = menu_state.map(|m| {
                 let clips = if m.target.is_some() { 1 } else { picks.len().max(1) };
-                m.view(clips, !picks.is_empty(), &self.move_menu_items())
+                m.view(clips, !picks.is_empty(), &self.move_menu_items(), self.attachment_retry.is_some())
             });
             vm.panel = open.ui.join.as_ref().map(joinpanel::JoinPanel::view);
         }
         for &id in &ids {
-            let (kind, pinned, title, meta, multi) = self.row_info(id);
+            let (kind, pinned, mut title, meta, multi) = self.row_info(id);
+            if kind == RowKind::Image && self.saved_ocr.enabled && !words.is_empty() && !vm.slim {
+                use zeroize::Zeroize;
+                if let Ok(Some(mut text)) = self.store.borrow().recognized_text(id) {
+                    if let Some(line) = text.lines().find(|line| words.iter().any(|word| line.to_lowercase().contains(word))) {
+                        title = sanitize(line).display.chars().take(120).collect();
+                    }
+                    text.zeroize();
+                }
+            }
             if vm.slim {
                 // the clip is drawn from `body`: its row keeps only the pin marker
                 vm.rows.push(RowView {

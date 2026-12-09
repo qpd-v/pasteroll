@@ -131,6 +131,7 @@ enum Action {
     Info,
     ResetZoom,
     ExtractText,
+    RecognizedText,
     ClearOcrRegions,
     ShowPicture,
     Restore,
@@ -165,6 +166,7 @@ pub(crate) struct Viewer {
     content: Content,
     ocr_text: Option<OcrText>,
     ocr_running: Option<u64>,
+    showing_saved_ocr: bool,
     can_ocr: bool,
     ocr_selecting: bool,
     ocr_regions: Vec<Vec<(f32, f32)>>,
@@ -310,13 +312,14 @@ impl Viewer {
         self.toast = Some((text.into(), now + TOAST_MS));
     }
 
-    fn menu_actions(&self, has_ocr: bool) -> Vec<Action> {
+    fn menu_actions(&self, has_ocr: bool, saved: bool) -> Vec<Action> {
         let mut v = vec![Action::SaveAs, Action::Info];
         if matches!(self.content, Content::Image { .. }) {
             if self.ocr_text.is_some() {
                 v.push(Action::ShowPicture);
             } else {
                 v.push(Action::ResetZoom);
+                if saved { v.push(Action::RecognizedText); }
                 if has_ocr {
                     v.push(Action::ExtractText);
                     if self.ocr_selecting {
@@ -337,6 +340,7 @@ impl Viewer {
             Action::SaveAs => ("Save as...".to_owned(), self.save_hint.as_str(), false),
             Action::Info => ((if self.info_open { "Hide info" } else { "Info" }).to_owned(), "Ctrl+I", false),
             Action::ResetZoom => ("Reset zoom".to_owned(), "0", false),
+            Action::RecognizedText => ("Recognized text".into(), "", false),
             Action::ExtractText => (
                 (if self.ocr_running.is_some() { "Reading text..." }
                  else if self.ocr_selecting { "Extract selected text" }
@@ -588,6 +592,7 @@ impl Controller {
             content: Content::Message(String::new()),
             ocr_text: None,
             ocr_running: None,
+            showing_saved_ocr: false,
             can_ocr: self.ocr.is_some(),
             ocr_selecting: false,
             ocr_regions: Vec::new(),
@@ -889,6 +894,7 @@ impl Controller {
         v.info_lines = lines;
         v.content = content;
         v.ocr_text = None;
+        v.showing_saved_ocr = false;
         v.ocr_running = None;
         v.ocr_selecting = false;
         v.ocr_regions.clear();
@@ -963,6 +969,39 @@ impl Controller {
             *thumb = img;
             self.dirty = true;
         }
+    }
+
+    pub(super) fn hide_saved_ocr(&mut self) {
+        if let Some(v) = self.viewer.as_mut() {
+            if v.showing_saved_ocr {
+                v.ocr_text = None;
+                v.showing_saved_ocr = false;
+                v.selection = None;
+                v.scroll = (0.0, 0.0);
+                v.gen += 1;
+            }
+            v.menu = None;
+        }
+    }
+
+    fn show_saved_ocr(&mut self, now: u64) {
+        if !self.saved_ocr.enabled { return; }
+        let Some(v) = self.viewer.as_mut() else { return };
+        let mut text = match self.store.borrow().recognized_text(v.id) {
+            Ok(Some(text)) => text,
+            _ => { v.toast("No saved text yet. You can extract text manually.", now); self.dirty = true; return; }
+        };
+        let san = sanitize(&text);
+        let orig = text.encode_utf16().collect();
+        use zeroize::Zeroize;
+        text.zeroize();
+        v.ocr_text = Some(OcrText { san, orig });
+        v.showing_saved_ocr = true;
+        v.ocr_selecting = false;
+        v.gen += 1;
+        v.selection = None;
+        v.scroll = (0.0, 0.0);
+        self.dirty = true;
     }
 
     pub(super) fn drain_ocr(&mut self, now: u64) {
@@ -1343,6 +1382,7 @@ impl Controller {
     fn show_picture(&mut self) {
         if let Some(v) = self.viewer.as_mut() {
             v.ocr_text = None;
+            v.showing_saved_ocr = false;
             v.gen += 1;
             v.selection = None;
             v.find = None;
@@ -1366,6 +1406,7 @@ impl Controller {
             }
             Action::ResetZoom => self.set_zoom(None, None),
             Action::ExtractText => self.viewer_extract_text(p, now),
+            Action::RecognizedText => self.show_saved_ocr(now),
             Action::ClearOcrRegions => {
                 if let Some(v) = self.viewer.as_mut() {
                     v.ocr_regions.clear();
@@ -1435,7 +1476,7 @@ impl Controller {
             Tool::More => {
                 let has_ocr = self.ocr.is_some();
                 if let Some(v) = self.viewer.as_mut() {
-                    v.menu = if v.menu.is_some() { None } else { Some(v.menu_actions(has_ocr)) };
+                    v.menu = if v.menu.is_some() { None } else { Some(v.menu_actions(has_ocr, self.saved_ocr.enabled)) };
                     v.menu_hover = None;
                 }
             }

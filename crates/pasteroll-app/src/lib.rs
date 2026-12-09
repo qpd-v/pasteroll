@@ -4,6 +4,7 @@
 //! [`Controller`]. The controller decides; the platform only senses and acts.
 
 pub mod controller;
+pub mod batchpaste;
 pub mod event;
 pub mod files;
 pub mod filters;

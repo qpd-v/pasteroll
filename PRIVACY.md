@@ -138,3 +138,11 @@ not encrypted database records. They remain after the carousel closes for delaye
 manual paste. Batches older than seven days are removed when another image batch is prepared.
 HTML clipboard content contains embedded image data. As with any paste, the receiving app controls
 what it does with the images, including uploading attachments in a web composer.
+
+### Automatic image OCR
+
+Recognized text is generated locally and stored encrypted alongside the image clip.
+It is available in the viewer and in the carousel search results. Turning Image OCR
+off cancels scanning and removes recognized text from the viewer and search. The
+Clear recognized text action removes stored results. Existing image history is only
+scanned on request. Automatic OCR does not share its results with the MCP server.

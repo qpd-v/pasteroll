@@ -477,6 +477,19 @@ export function showPreferences({work, state, status, onApply, onClose}) {
         const b = button(state[key], () => { draft[key] = choices[(choices.indexOf(draft[key]) + 1) % choices.length]; b.label = draft[key]; });
         content.add_child(row(key === 'modifier' ? 'Advanced image key' : key === 'tilt_left' ? 'Tilt left' : 'Tilt right', '', b));
     }
+    content.add_child(section('Image OCR'));
+    content.add_child(row('Image OCR', 'Read new images locally and make their text searchable.',
+        toggleControl(state.image_ocr, on => submit({command: 'settings', image_ocr: on}))));
+    const ocrActions = new St.BoxLayout({style: 'spacing: 6px;'});
+    for (const [label, command] of [['Scan existing images', 'ocr_scan'], ['Cancel scan', 'ocr_cancel'], ['OCR status', 'ocr_status']])
+        ocrActions.add_child(button(label, () => submit({command})));
+    let ocrClearConfirmed = false;
+    const ocrClear = button('Clear recognized text…', () => {
+        if (ocrClearConfirmed) submit({command: 'ocr_clear', confirmed: true});
+        else { ocrClearConfirmed = true; ocrClear.label = 'Confirm clear'; }
+    });
+    ocrActions.add_child(ocrClear);
+    content.add_child(ocrActions);
     content.add_child(section('Custom rolls'));
     content.add_child(wrapLabel('Roll actions apply immediately. Removing a roll returns its clips to Main.'));
     for (const roll of state.rolls) {

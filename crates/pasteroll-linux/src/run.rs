@@ -146,6 +146,7 @@ fn run_inner(db: PathBuf, capture: bool, max_seconds: Option<u64>) -> Result<(),
     controller.set_paste_policy(PastePolicy::new(cfg.warn_multiline_in_terminals, &cfg.terminal_apps));
     controller.set_advanced_modifier(cfg.advanced_image_modifier);
     controller.set_image_folder(&cfg.image_folder);
+        controller.set_image_ocr(&mut platform, cfg.image_ocr);
     controller.set_roll_settings(cfg.rolls.clone());
     platform.set_roll_settings(cfg.rolls.clone());
     controller.init_ui_mode(cfg.mode);
@@ -249,18 +250,23 @@ fn shell_action(a: ShellAction, controller: &mut Controller, p: &mut LinuxPlatfo
         }
         ShellAction::Preferences | ShellAction::PreferenceCommand(_) => {
             let status = if let ShellAction::PreferenceCommand(command) = a {
-                let result = crate::preferences::apply(db, &mut controller.store().borrow_mut(), &command);
+                let result = if let Some(action) = crate::preferences::ocr_command(&command) {
+                    if action == "ocr_status" { Ok(()) } else { controller.image_ocr_action(p, action) }
+                } else {
+                    crate::preferences::apply(db, &mut controller.store().borrow_mut(), &command)
+                };
                 if result.is_ok() {
                     if let Ok(cfg) = ks::load_config(db) {
                         controller.set_ui_mode(p, cfg.mode);
                         controller.set_roll_settings(cfg.rolls.clone());
                         controller.set_image_folder(&cfg.image_folder);
+        controller.set_image_ocr(p, cfg.image_ocr);
                         p.set_roll_settings(cfg.rolls.clone());
                         shell.set_mode(cfg.mode);
                         shell.sync_from_config(&cfg);
                     }
                 }
-                result.err().unwrap_or_else(|| "Saved.".into())
+                result.err().unwrap_or_else(|| controller.image_ocr_status())
             } else { String::new() };
             if let Ok(data) = crate::preferences::state(db, &controller.store().borrow()) {
                 shell.open_preferences(p, &data, &status);

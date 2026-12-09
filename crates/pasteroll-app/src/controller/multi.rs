@@ -5,8 +5,8 @@
 //! Ctrl+Shift+click chooses everything from the last clip chosen to the one clicked. The Multi-paste button switches on the same thing for plain clicks
 //! (Shift+click for a range). The chosen text clips are joined, one per line, in the order they were
 //! chosen. Clicking where the text should go pastes it, Ctrl+C (or Copy in the right-click menu)
-//! puts it on the clipboard instead. Image-only batches offer attachments and inline HTML; mixed
-//! image/text batches are refused explicitly. No Bloat
+//! puts it on the clipboard instead. Attachment batches offer chat delivery, inline content,
+//! attachments, or paths, using the destination's remembered mode. No Bloat
 //! has none of this: it shows one clip at a time.
 
 use super::joinpanel::{compose, JoinOptions};
@@ -41,6 +41,7 @@ pub(super) struct Menu {
 /// What a line of the Copy menu does.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MenuEntry {
+    RetryAttachments,
     Copy,
     SaveAs,
     ClearChoice,
@@ -50,8 +51,9 @@ pub(super) enum MenuEntry {
 impl MenuEntry {
     /// The lines, in order: "Save as..." only for a single clip, "Clear selection" only while
     /// something is chosen.
-    pub(super) fn all(has_picks: bool, clips: usize) -> Vec<MenuEntry> {
+    pub(super) fn all(has_picks: bool, clips: usize, retry: bool) -> Vec<MenuEntry> {
         let mut v = vec![MenuEntry::Copy];
+        if retry { v.push(MenuEntry::RetryAttachments); }
         if clips == 1 {
             v.push(MenuEntry::SaveAs);
         }
@@ -66,7 +68,7 @@ impl MenuEntry {
 impl Menu {
     /// `clips` is how many clips the menu acts on, `has_picks` whether any are chosen, `move_items`
     /// the lines of the "Move to roll" menu.
-    pub(super) fn view(self, clips: usize, has_picks: bool, move_items: &[String]) -> MenuView {
+    pub(super) fn view(self, clips: usize, has_picks: bool, move_items: &[String], retry: bool) -> MenuView {
         if let MenuKind::Pin(_) = self.kind {
             let (items, dots) = super::pins::menu_entries();
             return MenuView { items, at: self.at, hover: self.hover, dots };
@@ -74,11 +76,12 @@ impl Menu {
         if self.kind == MenuKind::MoveTo {
             return MenuView { items: move_items.to_vec(), at: self.at, hover: self.hover, dots: Vec::new() };
         }
-        let items = MenuEntry::all(has_picks, clips)
+        let items = MenuEntry::all(has_picks, clips, retry)
             .into_iter()
             .map(|e| match e {
                 MenuEntry::Copy if clips > 1 => format!("Copy {clips} clips"),
                 MenuEntry::Copy => "Copy".to_owned(),
+                MenuEntry::RetryAttachments => "Retry attachments only".to_owned(),
                 MenuEntry::SaveAs => "Save as...".to_owned(),
                 MenuEntry::ClearChoice => "Clear selection".to_owned(),
                 MenuEntry::MoveToRoll => "Move to roll >".to_owned(),
@@ -255,7 +258,8 @@ impl Controller {
                         return true;
                     }
                     if let (Hit::MenuItem(i), Some(MenuKind::Picks)) = (hit, kind) {
-                        match MenuEntry::all(has_picks, ids.len()).get(i) {
+                        match MenuEntry::all(has_picks, ids.len(), self.attachment_retry.is_some()).get(i) {
+                            Some(MenuEntry::RetryAttachments) => self.retry_attachments(p),
                             Some(MenuEntry::Copy) => self.copy_ids(p, ids, None, now),
                             Some(MenuEntry::SaveAs) => {
                                 if let Some(id) = ids.first().copied() {
@@ -519,7 +523,7 @@ impl Controller {
     pub(super) fn confirm_picks(&mut self, p: &mut dyn Platform) {
         let Some(open) = self.open.as_ref() else { return };
         let (picks, warned) = (open.ui.picks.clone(), open.ui.warned);
-        if picks.len()>1 && self.images_chosen(&picks) {self.start_image_batch(p,picks,false,false);return;}
+        if picks.len()>1 && self.attachments_chosen(&picks) {self.start_image_batch(p,picks,false,false);return;}
         let now = p.now_ms();
         let mut joined = None;
         let (id, selection) = match picks.as_slice() {
@@ -578,7 +582,7 @@ impl Controller {
     /// Copies these clips (joined, when there are several), or `highlighted`, the part of the shown
     /// clip that is selected.
     pub(super) fn copy_ids(&mut self, p: &mut dyn Platform, ids: Vec<i64>, highlighted: Option<String>, now: u64) {
-        if ids.len()>1 && self.images_chosen(&ids) {self.start_image_batch(p,ids,true,false);return;}
+        if ids.len()>1 && self.attachments_chosen(&ids) {self.start_image_batch(p,ids,true,false);return;}
         let (payload, used, skipped) = match ids.as_slice() {
             _ if highlighted.is_some() => (Payload::Text(highlighted.unwrap_or_default()), 1, 0),
             [] => return, // nothing matches the search

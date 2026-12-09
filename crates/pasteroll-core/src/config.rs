@@ -188,6 +188,7 @@ pub enum UpdateCheck {
 pub struct Config {
     pub limits: Limits,
     /// Executable names (lower-case) whose copies are never recorded.
+    pub image_ocr: bool,
     pub exclude_apps: Vec<String>,
     /// Capture is paused: nothing new is recorded.
     pub paused: bool,
@@ -221,6 +222,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             limits: Limits::default(),
+            image_ocr: true,
             exclude_apps: Vec::new(),
             paused: false,
             custom_filters: Vec::new(),
@@ -251,6 +253,7 @@ max_pins = 200            # 0 .. 10,000
 [capture]
 paused = false
 # Copies made in these programs are never recorded (executable names).
+image_ocr = true
 exclude_apps = []
 
 [paste]
@@ -396,6 +399,10 @@ pub fn parse(text: &str) -> Result<Config, Vec<String>> {
                         "paused" => match v.as_bool() {
                             Some(b) => cfg.paused = b,
                             None => problems.push("paused must be true or false".into()),
+                        },
+                        "image_ocr" => match v.as_bool() {
+                            Some(enabled) => cfg.image_ocr = enabled,
+                            None => problems.push("image_ocr must be true or false".into()),
                         },
                         "exclude_apps" => match strings(v, "exclude_apps") {
                             Ok(list) => {
@@ -687,7 +694,7 @@ pub fn set_value(text: &str, key: &str, val: &str) -> Result<String, Vec<String>
                 ("limits", value(n))
             }
         }
-        "paused" => {
+        "paused" | "image_ocr" => {
             let b = match val.trim().to_ascii_lowercase().as_str() {
                 "true" | "yes" | "on" => true,
                 "false" | "no" | "off" => false,

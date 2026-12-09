@@ -293,6 +293,14 @@ fn session_live() -> bool {
 
 static MOUSE_HOOK: AtomicIsize = AtomicIsize::new(0);
 static KEYBOARD_HOOK: AtomicIsize = AtomicIsize::new(0);
+// A bounded, non-swallowing monitor for the gap between the two Chat pastes.
+// It counts physical key/button presses only; no key values or text are retained.
+static PASTE_MONITOR_UNTIL: AtomicU64 = AtomicU64::new(0);
+static PASTE_ACTIVITY: AtomicU64 = AtomicU64::new(0);
+
+pub fn paste_activity() -> u64 { PASTE_ACTIVITY.load(SeqCst) }
+
+fn monitoring_paste() -> bool { tick_count() < PASTE_MONITOR_UNTIL.load(SeqCst) }
 
 pub struct Hooks {
     thread: Option<std::thread::JoinHandle<()>>,
@@ -374,7 +382,9 @@ impl Hooks {
                     _ => {}
                 }
                 if try_off {
-                    if S.active.load(SeqCst) {
+                    if monitoring_paste() {
+                        off_timer = SetTimer(None, 0, 10, None);
+                    } else if S.active.load(SeqCst) {
                         // a new session started meanwhile: the hook must stay
                         off_retries = 0;
                     } else {
@@ -424,6 +434,17 @@ impl Hooks {
         S.generation.load(SeqCst)
     }
 
+    pub fn monitor_paste(&self, on: bool) {
+        PASTE_MONITOR_UNTIL.store(if on { tick_count() + 3_000 } else { 0 }, SeqCst);
+        unsafe {
+            if on && KEYBOARD_HOOK.load(SeqCst) == 0 {
+                let _ = PostThreadMessageW(self.thread_id, HOOK_KEYBOARD_ON, WPARAM(0), LPARAM(0));
+            }
+            // Start the bounded removal timer even when input was already released (pinned mode).
+            let _ = PostThreadMessageW(self.thread_id, HOOK_KEYBOARD_OFF, WPARAM(0), LPARAM(0));
+        }
+    }
+
     /// Which of Ctrl (1), Shift (2) and Alt (4) were held at the last outside click.
     pub fn click_mods(&self) -> u8 {
         S.click_mods.load(SeqCst)
@@ -441,6 +462,7 @@ impl Hooks {
 impl Drop for Hooks {
     fn drop(&mut self) {
         S.active.store(false, SeqCst);
+        PASTE_MONITOR_UNTIL.store(0, SeqCst);
         unsafe {
             let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
         }
@@ -528,6 +550,9 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         if code == HC_ACTION as i32 {
             let ev = &*(lparam.0 as *const MSLLHOOKSTRUCT);
             let injected = ev.flags & LLMHF_INJECTED != 0;
+            if !injected && monitoring_paste() && matches!(wparam.0 as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN | WM_MOUSEWHEEL | WM_MOUSEHWHEEL) {
+                PASTE_ACTIVITY.fetch_add(1, SeqCst);
+            }
             if !injected || S.accept_injected.load(SeqCst) {
                 if mouse_event(wparam.0 as u32, ev) {
                     return LRESULT(1);
@@ -663,6 +688,9 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         if code == HC_ACTION as i32 {
             let ev = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
             let injected = ev.flags.0 & LLKHF_INJECTED.0 != 0;
+            if !injected && monitoring_paste() && matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
+                PASTE_ACTIVITY.fetch_add(1, SeqCst);
+            }
             if (!injected || S.accept_injected.load(SeqCst)) && key_event(wparam.0 as u32, ev) {
                 return LRESULT(1);
             }

@@ -204,6 +204,7 @@ fn apply_settings(
     ));
     controller.set_custom_filters(proposal.config.custom_filters.clone());
     controller.set_image_folder(&proposal.config.image_folder);
+        controller.set_image_ocr(platform, proposal.config.image_ocr);
     platform.set_size_percent(proposal.config.size_percent);
     *current = proposal.config;
     eprintln!("[pasteroll] settings saved; {removed} clip(s) removed; restarting");
@@ -334,6 +335,7 @@ fn run_inner(
     ));
     controller.set_advanced_modifier(cfg.advanced_image_modifier);
     controller.set_image_folder(&cfg.image_folder);
+        controller.set_image_ocr(&mut platform, cfg.image_ocr);
     controller.set_roll_settings(cfg.rolls.clone());
     platform.set_roll_settings(cfg.rolls.clone());
     controller.init_ui_mode(cfg.mode);
@@ -440,8 +442,14 @@ fn run_inner(
                 30 | 31 => {
                     let status = if event.0 == 31 {
                         match client.preferences_result() {
-                            Ok(command) => crate::preferences::apply(&db, &mut controller.store().borrow_mut(), &command)
-                                .err().unwrap_or_else(|| "Saved.".into()),
+                            Ok(command) => {
+                                let result = if let Some(action) = crate::preferences::ocr_command(&command) {
+                                    if action == "ocr_status" { Ok(()) } else { controller.image_ocr_action(&mut platform, action) }
+                                } else {
+                                    crate::preferences::apply(&db, &mut controller.store().borrow_mut(), &command)
+                                };
+                                result.err().unwrap_or_else(|| controller.image_ocr_status())
+                            }
                             Err(_) => "Could not read the settings change.".into(),
                         }
                     } else { String::new() };
@@ -449,6 +457,7 @@ fn run_inner(
                         controller.set_ui_mode(&mut platform, updated.mode);
                         controller.set_roll_settings(updated.rolls.clone());
                         controller.set_image_folder(&updated.image_folder);
+        controller.set_image_ocr(&mut platform, updated.image_ocr);
                         controller.set_advanced_modifier(updated.advanced_image_modifier);
                         platform.set_roll_settings(updated.rolls.clone());
                         cfg = updated;

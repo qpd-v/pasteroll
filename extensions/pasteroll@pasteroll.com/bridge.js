@@ -27,6 +27,7 @@ const MOUSE_ACTIVATION = 16;
 const PASTE = 32;
 const VIEWER = 64;
 const SETTINGS = 128;
+const STAGED_PASTE = 256;
 
 const MAX_BYTES = 64 * 1024 * 1024;
 const MAX_FRAME = 16 * 1024 * 1024;
@@ -93,6 +94,9 @@ const XML = `<node><interface name="${IFACE}">
  <method name="PollClick"><arg type="t" direction="in"/><arg type="b" direction="in"/>
   <arg type="u" direction="out"/><arg type="t" direction="out"/><arg type="u" direction="out"/>
   <arg type="s" direction="out"/><arg type="s" direction="out"/><arg type="b" direction="out"/></method>
+ <method name="ArmPasteSequence"><arg type="t" direction="in"/><arg type="t" direction="in"/>
+  <arg type="u" direction="in"/><arg type="b" direction="out"/></method>
+ <method name="CancelPasteSequence"/>
  <method name="SendPaste"><arg type="t" direction="in"/><arg type="t" direction="in"/>
   <arg type="u" direction="in"/><arg type="u" direction="in"/><arg type="b" direction="out"/></method>
  <method name="Suspend"><arg type="t" direction="in"/><arg type="b" direction="in"/></method>
@@ -262,7 +266,7 @@ export class Bridge {
             this._keyboardDevice = null;
         }
 
-        this._capabilities = CLIPBOARD | OVERLAY | INPUT | KEYBOARD_ACTIVATION | VIEWER | SETTINGS;
+        this._capabilities = CLIPBOARD | OVERLAY | INPUT | KEYBOARD_ACTIVATION | VIEWER | SETTINGS | STAGED_PASTE;
         if (this._pointerDevice && this._keyboardDevice)
             this._capabilities |= PASTE;
 
@@ -1677,6 +1681,29 @@ export class Bridge {
             this._pasteAuth.expires = this._nowMs() + AUTH_MS;
     }
 
+    ArmPasteSequenceAsync([generation, id, pid], invocation) {
+        if (!this._authorize(invocation) || !this._secure(invocation))
+            return;
+        const auth = this._pasteAuth;
+        const allowed = Boolean(auth && !auth.sequenceArmed && auth.generation === generation &&
+            auth.target.id === id && auth.target.pid === pid && !auth.target.desktop &&
+            (auth.expires === null || this._nowMs() <= auth.expires) &&
+            this._current(id, pid) && !this._privileged(id, pid));
+        if (allowed) {
+            auth.sequenceArmed = true;
+            auth.remaining = 2;
+            auth.expires = this._nowMs() + AUTH_MS;
+        }
+        invocation.return_value(new GLib.Variant('(b)', [allowed]));
+    }
+
+    CancelPasteSequenceAsync(_args, invocation) {
+        if (!this._authorize(invocation))
+            return;
+        this._pasteAuth = null;
+        invocation.return_value(null);
+    }
+
     _sendPaste(generation, id, pid, chord) {
         const auth = this._pasteAuth;
         if (!auth || auth.generation !== generation || auth.target.id !== id ||
@@ -1731,6 +1758,12 @@ export class Bridge {
             this._sessionTarget = null;
             this._click = null;
             this._clickReplay = null;
+            // A single explicit gesture can reserve only one additional paste,
+            // to the same target, within the original deadline. Failures burn it.
+            if (auth.sequenceArmed && auth.remaining === 2) {
+                auth.remaining = 1;
+                this._pasteAuth = auth;
+            }
             return true;
         } catch (_) {
             for (const key of pressed.reverse()) {

@@ -337,7 +337,7 @@ fn ask(parent: HWND, title: &str, text: &str) -> bool {
 
 /// Size of the window's client area, and the layout of its two columns of cards, in DIP at 96 dpi.
 const WIN_W: i32 = 1070;
-const WIN_H: i32 = 568;
+const WIN_H: i32 = 612;
 const MARGIN: i32 = 16;
 const COL_W: i32 = 338;
 const COL2_X: i32 = MARGIN + COL_W + 12;
@@ -345,6 +345,11 @@ const COL3_X: i32 = COL2_X + COL_W + 12;
 /// Space inside a card, left and right.
 const PAD: i32 = 14;
 /// A label in the quiet colour (see `settingsui::is_muted`).
+const ID_OCR: i32 = 201;
+const ID_OCR_SCAN: i32 = 202;
+const ID_OCR_CANCEL: i32 = 203;
+const ID_OCR_CLEAR: i32 = 204;
+const ID_OCR_PROGRESS: i32 = 205;
 const ID_NOTE: i32 = 160;
 const SS_NOPREFIX_: u32 = 0x80;
 const SS_CENTERIMAGE_: u32 = 0x200;
@@ -709,6 +714,12 @@ fn create(db: PathBuf, cfg: Config) -> windows::core::Result<()> {
         // ---------------------------------------------------------------- bottom bar
         // Clear history sits apart from the cards, at the left of the bottom bar
         button("Clear history...", BS_PUSHBUTTON as u32, MARGIN, 522, 128, 32, ID_CLEAR_HISTORY);
+        let image_ocr = button("Image OCR", BS_AUTOCHECKBOX as u32, MARGIN, 564, 102, 28, ID_OCR);
+        SendMessageW(image_ocr, BM_SETCHECK, Some(WPARAM(usize::from(cfg.image_ocr))), Some(LPARAM(0)));
+        button("Scan existing images", BS_PUSHBUTTON as u32, 124, 564, 150, 28, ID_OCR_SCAN);
+        button("Cancel scan", BS_PUSHBUTTON as u32, 282, 564, 105, 28, ID_OCR_CANCEL);
+        button("Clear recognized text", BS_PUSHBUTTON as u32, 395, 564, 150, 28, ID_OCR_CLEAR);
+        label("", 553, 564, 494, 28, ID_OCR_PROGRESS, SS_CENTERIMAGE_);
         let status_h = label("", MARGIN + 138, 520, 350, 36, ID_STATUS, SS_CENTERIMAGE_);
         button("Cancel", BS_PUSHBUTTON as u32, WIN_W - MARGIN - 8 - 176, 522, 84, 32, ID_CANCEL);
         button("Save", BS_DEFPUSHBUTTON as u32, WIN_W - MARGIN - 84, 522, 84, 32, ID_SAVE);
@@ -1264,6 +1275,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             WM_TIMER if wparam.0 == TIMER_SYNC => {
                 sync_update_choice();
                 refresh_last_check();
+                if let Some(progress) = app::with_runtime(|r| r.controller.image_ocr_status()) {
+                    if let Ok(control) = GetDlgItem(Some(hwnd), ID_OCR_PROGRESS) {
+                        set_text(control, &progress);
+                    }
+                }
                 LRESULT(0)
             }
             WM_HSCROLL => {
@@ -1343,6 +1359,37 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                     ID_CANCEL => close(),
                     ID_CHECK_NOW => check_now(),
                     ID_CLEAR_HISTORY => clear_history(hwnd),
+                    ID_OCR => {
+                        let control = HWND(lparam.0 as *mut _);
+                        let enabled = SendMessageW(control, BM_GETCHECK, None, None).0 != 0;
+                        if let Some(db) = app::db_path() {
+                            let result = keystore::edit_config(&db, |text| {
+                                pasteroll_core::config::set_value(text, "image_ocr", &enabled.to_string())
+                                    .map_err(|e| e.join("; "))
+                            });
+                            match result {
+                                Ok(()) => {
+                                    app::with_runtime(|r| r.controller.set_image_ocr(&mut r.platform, enabled));
+                                    status(if enabled { "Image OCR is on." } else { "Image OCR is off." });
+                                }
+                                Err(e) => {
+                                    SendMessageW(control, BM_SETCHECK, Some(WPARAM(usize::from(!enabled))), Some(LPARAM(0)));
+                                    status(&e);
+                                }
+                            }
+                        }
+                    }
+                    ID_OCR_SCAN | ID_OCR_CANCEL | ID_OCR_CLEAR => {
+                        if id != ID_OCR_CLEAR || ask(hwnd, "Clear recognized text", "Remove saved OCR text from all images?") {
+                            let command = match id { ID_OCR_SCAN => "ocr_scan", ID_OCR_CANCEL => "ocr_cancel", _ => "ocr_clear" };
+                            if let Some(result) = app::with_runtime(|r| {
+                                r.controller.image_ocr_action(&mut r.platform, command)?;
+                                Ok::<_, String>(r.controller.image_ocr_status())
+                            }) {
+                                status(&result.unwrap_or_else(|e| e));
+                            }
+                        }
+                    }
                     ID_IMG_BROWSE => browse_image_folder(hwnd),
                     ID_IMG_RESET => ST.with(|c| {
                         if let Ok(g) = c.try_borrow() {
