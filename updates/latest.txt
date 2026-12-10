@@ -1,7 +1,6 @@
 pasteroll-update-latest 1
-version 0.1.0-beta.24
-note The mouse wheel zooms the image preview.
-note Selected images open in a tabbed Advanced Image Paste editor.
-note Batch Paste Paths saves every edited image and pastes the paths.
-note Text, files and images can be pasted together.
-note Existing history, keys, settings and rolls are kept.
+version 0.1.0-beta.25
+note Find copied images by the words inside them using local OCR.
+note Turn Image OCR off in Settings or manually scan existing images.
+note Paste selected text, images, and files into chat composers with one click.
+note Ctrl+E opens optional paste controls.
