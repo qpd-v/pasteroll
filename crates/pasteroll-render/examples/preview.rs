@@ -67,6 +67,8 @@ fn main() {
         note: String::new(),
         focus: 1,
         hover: Some(PanelHit::Option(0, 3)),
+        primary_label: None,
+        secondary_label: None,
     });
     save(&mut r, &card, 2.0, &dir.join("1d-options-card-2x.png"));
     multi.multi_mode = false;

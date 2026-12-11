@@ -194,6 +194,7 @@ pub enum Body {
     Text { display: String, selection: Option<(usize, usize)>, scroll: f32 },
     /// `None` while the thumbnail is still being decoded.
     Image(Option<std::sync::Arc<Rgba>>),
+    Batch { text: String, images: Vec<std::sync::Arc<Rgba>> },
     Message(String),
 }
 
@@ -290,7 +291,7 @@ impl ViewModel {
         }
         match &mut self.body {
             Body::Text { display, .. } => display.zeroize(),
-            Body::Message(m) => m.zeroize(),
+            Body::Message(m) | Body::Batch { text: m, .. } => m.zeroize(),
             Body::Image(_) => {}
         }
         self.footer.zeroize();
@@ -1595,6 +1596,26 @@ impl Renderer {
                     MUTED,
                     clip,
                 );
+            }
+            Body::Batch { text, images } => {
+                let cols = images.len().clamp(1, 8);
+                let rows = images.len().div_ceil(cols);
+                let grid_h = if text.is_empty() { b.h } else { b.h * 0.52 };
+                let cell_w = b.w / cols as f32;
+                let cell_h = grid_h / rows.max(1) as f32;
+                for (index, img) in images.iter().enumerate() {
+                    let Some(src) = premultiplied(img) else { continue };
+                    let k = (cell_w * s / img.width as f32).min(cell_h * s / img.height as f32) * 0.88;
+                    let x = (b.x + (index % cols) as f32 * cell_w + cell_w / 2.0) * s - img.width as f32 * k / 2.0;
+                    let y = (b.y + (index / cols) as f32 * cell_h + cell_h / 2.0) * s - img.height as f32 * k / 2.0;
+                    cv.pm.draw_pixmap(0, 0, src.as_ref(), &PixmapPaint::default(),
+                        Transform::from_row(k, 0.0, 0.0, k, x, y), None);
+                }
+                if !text.is_empty() {
+                    let top = if images.is_empty() { b.y } else { b.y + grid_h };
+                    self.draw_text(cv, text, (b.x * s, top * s), SMALL_PX * s, 16.0 * s,
+                        Some(b.w * s), Wrap::WordOrGlyph, FOREGROUND, clip);
+                }
             }
             Body::Image(None) => {}
             Body::Image(Some(img)) => {

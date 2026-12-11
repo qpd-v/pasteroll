@@ -1,6 +1,7 @@
 //! Ordered batches and the two-step text/attachment delivery used by chat composers.
 use super::*;
 use crate::batchpaste::BatchMode;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 
@@ -9,12 +10,15 @@ pub(super) struct Pending {
     copy: bool,
     ids: Vec<i64>,
     mode: BatchMode,
+    recipe: Option<super::joinpanel::BatchRecipe>,
     target: Option<Target>,
 }
 
 struct Prepared {
     payload: Payload,
     chat_text: String,
+    native_images: Vec<WipeOnDrop>,
+    other_files: Vec<String>,
 }
 
 impl Drop for Prepared {
@@ -22,64 +26,42 @@ impl Drop for Prepared {
         use zeroize::Zeroize;
         self.payload.wipe();
         self.chat_text.zeroize();
+        self.other_files.iter_mut().for_each(|path| path.zeroize());
     }
 }
 
 pub(super) struct Staged {
-    attachments: WipeOnDrop,
+    attachments: VecDeque<WipeOnDrop>,
     target: Target,
     ids: Vec<i64>,
+    recipe: Option<super::joinpanel::BatchRecipe>,
     checkpoint: (u64, u64, u64),
     due: u64,
     expires: u64,
+    individual_images: bool,
 }
 
 pub(super) struct Retry {
-    attachments: WipeOnDrop,
+    attachments: VecDeque<WipeOnDrop>,
     target: Target,
     ids: Vec<i64>,
     until: u64,
+    recipe: Option<super::joinpanel::BatchRecipe>,
 }
 
-enum Clip {
-    Text(String),
-    Files(Vec<String>),
-    Image(Vec<u8>),
-}
-
-impl Clip {
-    fn wipe(&mut self) {
-        use zeroize::Zeroize;
-        match self {
-            Clip::Text(text) => text.zeroize(),
-            Clip::Files(paths) => paths.iter_mut().for_each(|s| s.zeroize()),
-            Clip::Image(bytes) => bytes.zeroize(),
-        }
-    }
-}
-
-impl Drop for Clip {
-    fn drop(&mut self) {
-        self.wipe();
-    }
-}
+use pasteroll_core::store::BatchPart as Clip;
 
 impl Controller {
     pub(super) fn attachments_chosen(&self, ids: &[i64]) -> bool {
-        ids.iter().any(|id| {
-            matches!(
-                self.store.borrow().kind(*id),
-                Ok(Some(Kind::Image | Kind::Files))
-            )
-        })
+        let store = self.store.borrow();
+        ids.iter().any(|&id| store.info(id).ok().flatten().is_some_and(|info| {
+            matches!(info.kind, Kind::Image | Kind::Files) || info.is_attachment_batch()
+        }))
     }
 
-    pub(super) fn batch_mode(&self, p: &mut dyn Platform, ids: &[i64]) -> BatchMode {
+    fn batch_mode(&self, p: &mut dyn Platform, has_text: bool) -> BatchMode {
         let target = self.batch_target(p);
-        let fallback = if ids
-            .iter()
-            .any(|id| self.store.borrow().kind(*id).ok().flatten() == Some(Kind::Text))
-        {
+        let fallback = if has_text {
             BatchMode::Chat
         } else {
             BatchMode::Files
@@ -117,7 +99,7 @@ impl Controller {
         let mode = if inline {
             BatchMode::Inline
         } else {
-            self.batch_mode(p, &ids)
+            BatchMode::Auto
         };
         self.start_batch_with_mode(p, ids, copy, mode);
     }
@@ -129,7 +111,11 @@ impl Controller {
         copy: bool,
         mode: BatchMode,
     ) {
-        let mode = if mode == BatchMode::Auto { self.batch_mode(p, &ids) } else { mode };
+        let recipe = (!copy && ids.len() > 1).then(|| super::joinpanel::BatchRecipe {
+            ids: ids.clone(),
+            mode: Some(mode),
+            opts: super::joinpanel::JoinOptions::default(),
+        });
         if self.image_batch.is_some() {
             return;
         }
@@ -143,46 +129,61 @@ impl Controller {
         let mut file_count = 0usize;
         let mut any_image = false;
         for id in &ids {
-            let clip = {
+            let parts = {
                 let st = self.store.borrow();
-                read_clip(&st, *id)
+                if self.open.as_ref().is_some_and(|o| o.ui.replay.is_some()) && st.is_trashed(*id).ok() != Some(false) {
+                    Err("A saved clip is no longer in history")
+                } else {
+                    st.paste_parts(*id).map_err(|_| "A clip could not be read")
+                }
             };
-            let clip = match clip {
-                Ok(clip) => clip,
+            let parts = match parts {
+                Ok(parts) => parts,
                 Err(why) => {
                     self.flash(why, p.now_ms());
                     return;
                 }
             };
-            match &clip {
-                Clip::Text(text) => text_bytes = text_bytes.saturating_add(text.len()),
-                Clip::Files(files) => {
-                    file_count += files.len();
-                    text_bytes =
-                        text_bytes.saturating_add(files.iter().map(String::len).sum::<usize>());
-                }
-                _ => {}
-            }
-            if text_bytes > super::joinpanel::JOINED_MAX_BYTES || file_count > 4096 {
-                self.flash(
-                    "Choose fewer clips: the batch exceeds the text or file limit",
-                    p.now_ms(),
-                );
+            if clips.len() + parts.len() > 32 {
+                self.flash("Choose at most 32 clips per paste, including saved batch contents", p.now_ms());
                 return;
             }
-            if let Clip::Image(png) = &clip {
-                any_image = true;
-                image_bytes = image_bytes.saturating_add(png.len());
-                if image_bytes > 24 * 1024 * 1024 {
+            for clip in parts {
+                match &clip {
+                    Clip::Text(text) => text_bytes = text_bytes.saturating_add(text.len()),
+                    Clip::Files(files) => {
+                        file_count += files.len();
+                        text_bytes =
+                            text_bytes.saturating_add(files.iter().map(String::len).sum::<usize>());
+                    }
+                    _ => {}
+                }
+                if text_bytes > super::joinpanel::JOINED_MAX_BYTES || file_count > 4096 {
                     self.flash(
-                        "Choose fewer or smaller images: the batch exceeds 24 MB",
+                        "Choose fewer clips: the batch exceeds the text or file limit",
                         p.now_ms(),
                     );
                     return;
                 }
+                if let Clip::Image(png) = &clip {
+                    any_image = true;
+                    image_bytes = image_bytes.saturating_add(png.len());
+                    if image_bytes > 24 * 1024 * 1024 {
+                        self.flash(
+                            "Choose fewer or smaller images: the batch exceeds 24 MB",
+                            p.now_ms(),
+                        );
+                        return;
+                    }
+                }
+                clips.push(clip);
             }
-            clips.push(clip);
         }
+        let mode = if mode == BatchMode::Auto {
+            self.batch_mode(p, clips.iter().any(|part| matches!(part, Clip::Text(_))))
+        } else {
+            mode
+        };
         let image_only = clips.iter().all(|c| matches!(c, Clip::Image(_)));
         let folder = if any_image && mode == BatchMode::Paths {
             let folder = if self.image_folder.trim().is_empty() {
@@ -211,6 +212,8 @@ impl Controller {
             self.flash("Click a destination window to paste.", p.now_ms());
             return;
         }
+        let individual_images = !copy && matches!(mode, BatchMode::Chat | BatchMode::Files)
+            && target.as_ref().is_some_and(|t| t.exe.eq_ignore_ascii_case("antigravity.exe"));
         let line_break = p.line_break().to_owned();
         let (tx, rx) = mpsc::channel();
         let wake = self.waker.clone();
@@ -222,6 +225,7 @@ impl Controller {
                 image_only,
                 &line_break,
                 mode == BatchMode::Paths,
+                individual_images,
             );
             let _ = tx.send(result);
             wake.wake();
@@ -231,13 +235,14 @@ impl Controller {
             copy,
             ids,
             mode,
+            recipe,
             target,
         });
         self.flash(
             if image_only {
-                "Preparing images…"
+                "Preparing imagesâ€¦"
             } else {
-                "Preparing clips…"
+                "Preparing clipsâ€¦"
             },
             p.now_ms(),
         );
@@ -252,6 +257,11 @@ impl Controller {
         };
         if self.open.is_none() {
             return;
+        }
+        let replaying = self.open.as_ref().is_some_and(|o| o.ui.replay.is_some());
+        if replaying {
+            self.sync_replay_history();
+            if self.open.as_ref().is_none_or(|o| o.ui.replay.is_none()) { return; }
         }
         let mut prepared = match result {
             Ok(pl) => pl,
@@ -315,40 +325,51 @@ impl Controller {
             );
             return;
         }
-        if batch.mode == BatchMode::Chat && !prepared.chat_text.is_empty() && !paths.is_empty() {
+        let individual_images = !prepared.native_images.is_empty();
+        let has_text = batch.mode == BatchMode::Chat && !prepared.chat_text.is_empty();
+        if individual_images || (has_text && !paths.is_empty()) {
+            let mut attachments: VecDeque<_> = if individual_images {
+                std::mem::take(&mut prepared.native_images).into()
+            } else {
+                VecDeque::from([WipeOnDrop(Payload::Files(paths))])
+            };
+            if individual_images && !prepared.other_files.is_empty() {
+                attachments.push_back(WipeOnDrop(Payload::Files(std::mem::take(&mut prepared.other_files))));
+            }
+            let first = if has_text {
+                WipeOnDrop(Payload::Text(std::mem::take(&mut prepared.chat_text)))
+            } else {
+                attachments.pop_front().expect("at least one native image")
+            };
             if p.paste_checkpoint(&target).is_none() || !p.begin_paste_sequence(&target) {
-                self.flash("This backend needs an updated companion for text + attachments. Use inline content or attachments only.", p.now_ms());
+                self.flash("This backend cannot paste in steps. Choose inline content or attachments only.", p.now_ms());
                 return;
             }
-            if !kept {
-                self.end_session(p);
-            }
-            let text = WipeOnDrop(Payload::Text(std::mem::take(&mut prepared.chat_text)));
-            if self.deliver(p, &target, &text.0).is_none() {
+            if !kept { self.end_session(p); }
+            if self.deliver(p, &target, &first.0).is_none() {
                 p.end_paste_sequence();
                 let now = p.now_ms();
-                self.notify(
-                    p,
-                    "Text paste could not be sent; attachments were not pasted.",
-                    now,
-                );
+                self.notify(p, "Could not send the first paste.", now);
+                return;
+            }
+            if kept {
+                self.finish_kept_picks();
+                self.close_replay();
+            }
+            if attachments.is_empty() {
+                p.end_paste_sequence();
+                if let Some(recipe) = batch.recipe { self.remember_batch(p, recipe, None); }
                 return;
             }
             let now = p.now_ms();
             let checkpoint = p.paste_checkpoint(&target);
             self.staged_paste = Some(Staged {
-                attachments: WipeOnDrop(Payload::Files(paths)),
-                target,
-                ids: batch.ids,
+                attachments, target, ids: batch.ids, recipe: batch.recipe,
                 checkpoint: checkpoint.unwrap_or_default(),
-                due: now + 450,
-                expires: now + 2_000,
+                due: now + 450, expires: now + 2_000, individual_images,
             });
-            if kept {
-                self.finish_kept_picks();
-            }
             if checkpoint.is_none() {
-                self.stop_staged_paste(p, "Text paste sent; destination changed. Right-click a clip to retry attachments.");
+                self.stop_staged_paste(p, "Paste paused because the destination changed. Right-click a clip to retry remaining attachments.");
             }
             return;
         }
@@ -360,11 +381,14 @@ impl Controller {
             payload.0 = Payload::Files(paths);
         }
         if self.deliver(p, &target, &payload.0).is_some() {
+
             for id in batch.ids {
                 let _ = self.store.borrow_mut().mark_pasted(id, p.now_secs(), true);
             }
+            if let Some(recipe) = batch.recipe { self.remember_batch(p, recipe, None); }
             if kept {
                 self.finish_kept_picks();
+                self.close_replay();
             }
         }
     }
@@ -376,6 +400,7 @@ impl Controller {
                 target: staged.target,
                 ids: staged.ids,
                 until: p.now_ms() + 60_000,
+                recipe: staged.recipe.filter(|_| staged.individual_images),
             });
             p.end_paste_sequence();
             let now = p.now_ms();
@@ -395,35 +420,45 @@ impl Controller {
         if now < s.due {
             return;
         }
-        let Some(s) = self.staged_paste.take() else {
+        let Some(mut stage) = self.staged_paste.take() else { return };
+        let Some(next) = stage.attachments.pop_front() else {
+            p.end_paste_sequence();
             return;
         };
-        if self.deliver(p, &s.target, &s.attachments.0).is_none() {
-            self.attachment_retry = Some(Retry {
-                attachments: s.attachments,
-                target: s.target,
-                ids: s.ids,
-                until: now + 60_000,
-            });
-            self.notify(p, "Text paste sent; attachment paste was not confirmed. Check the composer before retrying from the clip menu.", now);
-        } else {
-            // An injected shortcut only proves dispatch. Keep the attachment batch available
-            // for an explicit retry in case the destination ignored it.
-            self.attachment_retry = Some(Retry {
-                attachments: s.attachments,
-                target: s.target,
-                ids: s.ids,
-                until: now + 60_000,
-            });
-            p.log("Mixed paste dispatched. Destination acceptance is unverified.");
+        if self.deliver(p, &stage.target, &next.0).is_none() {
+            stage.attachments.push_front(next);
+            self.staged_paste = Some(stage);
+            self.stop_staged_paste(p, "Attachment paste stopped. Check the composer before retrying the remaining attachments.");
+            return;
         }
+        if !stage.attachments.is_empty() {
+            let checkpoint = p.paste_checkpoint(&stage.target);
+            stage.checkpoint = checkpoint.unwrap_or_default();
+            stage.due = now + 450;
+            stage.expires = now + 2_000;
+            self.staged_paste = Some(stage);
+            if checkpoint.is_none() {
+                self.stop_staged_paste(p, "Destination changed. Right-click a clip to retry remaining attachments.");
+            }
+            return;
+        }
+        if !stage.individual_images {
+            // A paste shortcut proves dispatch, so offer a manual retry of the grouped attachment list.
+            self.attachment_retry = Some(Retry {
+                attachments: VecDeque::from([next]),
+                target: stage.target,
+                ids: stage.ids,
+                until: now + 60_000,
+                recipe: None,
+            });
+        }
+        if let Some(recipe) = stage.recipe { self.remember_batch(p, recipe, None); }
+        p.log("Multi-paste dispatched. Destination acceptance is unverified.");
         p.end_paste_sequence();
     }
 
     pub(super) fn retry_attachments(&mut self, p: &mut dyn Platform) {
-        let Some(retry) = self.attachment_retry.take() else {
-            return;
-        };
+        let Some(mut retry) = self.attachment_retry.take() else { return };
         let now = p.now_ms();
         if now > retry.until {
             self.flash("The attachment retry expired; select the clips again.", now);
@@ -431,33 +466,42 @@ impl Controller {
         }
         if !p.target_is_current(&retry.target) || p.target_privileged(&retry.target) {
             self.attachment_retry = Some(retry);
-            self.flash(
-                "Return to the original destination to retry attachments.",
-                now,
-            );
+            self.flash("Return to the original destination to retry attachments.", now);
             return;
         }
-        if !self.open.as_ref().is_some_and(|o| o.kept) {
-            self.end_session(p);
+        let Some(next) = retry.attachments.pop_front() else { return };
+        let staged = !retry.attachments.is_empty();
+        if staged && (p.paste_checkpoint(&retry.target).is_none() || !p.begin_paste_sequence(&retry.target)) {
+            retry.attachments.push_front(next);
+            self.attachment_retry = Some(retry);
+            self.flash("Could not resume the attachment paste.", now);
+            return;
         }
-        if self
-            .deliver(p, &retry.target, &retry.attachments.0)
-            .is_some()
-        {
+        if !self.open.as_ref().is_some_and(|o| o.kept) { self.end_session(p); }
+        if self.deliver(p, &retry.target, &next.0).is_none() {
+            if staged { p.end_paste_sequence(); }
+            retry.attachments.push_front(next);
+            self.attachment_retry = Some(retry);
+            self.notify(p, "Attachment paste could not be sent. Check the composer before retrying.", now);
+            return;
+        }
+        if staged {
+            let checkpoint = p.paste_checkpoint(&retry.target);
+            self.staged_paste = Some(Staged {
+                attachments: retry.attachments, target: retry.target, ids: retry.ids,
+                recipe: retry.recipe, checkpoint: checkpoint.unwrap_or_default(),
+                due: now + 450, expires: now + 2_000, individual_images: true,
+            });
+            if checkpoint.is_none() {
+                self.stop_staged_paste(p, "Destination changed. Right-click a clip to retry remaining attachments.");
+            }
+        } else {
             for id in retry.ids {
                 let _ = self.store.borrow_mut().mark_pasted(id, p.now_secs(), true);
             }
-            if self.open.as_ref().is_some_and(|o| o.kept) {
-                self.finish_kept_picks();
-            }
-        } else {
-            self.attachment_retry = Some(retry);
-            self.notify(
-                p,
-                "Attachment paste was not confirmed. Check the composer before retrying.",
-                now,
-            );
+            if let Some(recipe) = retry.recipe { self.remember_batch(p, recipe, None); }
         }
+        if self.open.as_ref().is_some_and(|o| o.kept) { self.finish_kept_picks(); }
     }
 
     pub(super) fn expire_attachment_retry(&mut self, now: u64) {
@@ -468,30 +512,6 @@ impl Controller {
         {
             self.attachment_retry = None;
         }
-    }
-}
-
-fn read_clip(store: &pasteroll_core::Store, id: i64) -> Result<Clip, &'static str> {
-    match store.kind(id).ok().flatten() {
-        Some(Kind::Text) => store
-            .text(id)
-            .ok()
-            .flatten()
-            .map(Clip::Text)
-            .ok_or("A clip could not be read"),
-        Some(Kind::Files) => store
-            .files(id)
-            .ok()
-            .flatten()
-            .map(Clip::Files)
-            .ok_or("A file list could not be read"),
-        Some(Kind::Image) => store
-            .image_png(id)
-            .ok()
-            .flatten()
-            .map(Clip::Image)
-            .ok_or("An image could not be read"),
-        None => Err("A clip could not be read"),
     }
 }
 
@@ -569,6 +589,7 @@ fn prepare(
     image_only: bool,
     line_break: &str,
     persistent: bool,
+    individual_images: bool,
 ) -> Result<Prepared, String> {
     use zeroize::Zeroize;
     let folder = if persistent {
@@ -584,6 +605,8 @@ fn prepare(
     let mut html = String::from("<div>");
     let mut paths = Vec::new();
     let mut created = Vec::new();
+    let mut native_images = Vec::new();
+    let mut other_files = Vec::new();
     let mut image_number = 0usize;
     let mut total = 0usize;
     let result = (|| {
@@ -606,6 +629,7 @@ fn prepare(
                         }
                         html.push_str(&format!("<p>{}</p>", html_escape(file)));
                         paths.push(file.clone());
+                        if individual_images { other_files.push(file.clone()); }
                     }
                     text_parts.push(joined);
                 }
@@ -639,6 +663,9 @@ fn prepare(
                     ));
                     text_parts.push(path_text.clone());
                     paths.push(path_text);
+                    if individual_images {
+                        native_images.push(WipeOnDrop(Payload::Image(std::mem::take(&mut png))));
+                    }
                     png.zeroize();
                 }
             }
@@ -666,11 +693,11 @@ fn prepare(
         Ok(Prepared {
             payload,
             chat_text: chat_parts.join(line_break),
+            native_images,
+            other_files,
         })
     })();
-    for clip in clips.iter_mut() {
-        clip.wipe();
-    }
+    clips.clear();
     text_parts.iter_mut().for_each(|s| s.zeroize());
     chat_parts.iter_mut().for_each(|s| s.zeroize());
     if result.is_err() {

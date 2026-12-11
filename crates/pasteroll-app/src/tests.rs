@@ -42,6 +42,7 @@ struct Fake {
     switch_after_write: Option<u64>,
     pastes: Vec<PasteKey>,
     paste_ok: bool,
+    staged_paste_supported: bool,
     desktop: Option<PathBuf>,
     created: Vec<PathBuf>,
     now_ms: u64,
@@ -105,6 +106,7 @@ impl Fake {
             switch_after_write: None,
             pastes: Vec::new(),
             paste_ok: true,
+            staged_paste_supported: false,
             desktop: None,
             created: Vec::new(),
             now_ms: 10_000,
@@ -141,6 +143,11 @@ impl Fake {
 }
 
 impl Platform for Fake {
+    fn paste_checkpoint(&mut self, target: &Target) -> Option<(u64, u64, u64)> {
+        (self.staged_paste_supported && self.current == target.id)
+            .then_some((target.id, u64::from(target.pid), self.clipboard.len() as u64))
+    }
+
     fn foreground(&mut self) -> Option<Target> {
         self.foreground.clone()
     }

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-beta.26 (Windows and Linux)
+
+- Multi-paste saves a batch in history with text and image previews. Paste the batch later to send its text and full-resolution images together.
+- Replay or edit the last batch from the carousel menu. Replace text, remove clips, or change their order.
+- On Windows, mixed batches paste text first and then each image separately in Google Antigravity.
+- File attachments still use the original files on disk. History limits apply to saved batches.
+
 ## 0.1.0-beta.25 (Windows and Linux)
 
 - Automatic Multi-paste sends text and attachments in separate steps for chat composers. Ctrl+E offers an optional mode override.

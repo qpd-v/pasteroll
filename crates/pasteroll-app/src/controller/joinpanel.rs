@@ -24,9 +24,9 @@ pub(super) enum Sep {
 }
 
 impl Sep {
-    const ALL: [Sep; 5] = [Sep::Line, Sep::Space, Sep::Comma, Sep::Tab, Sep::Nothing];
+    pub(super) const ALL: [Sep; 5] = [Sep::Line, Sep::Space, Sep::Comma, Sep::Tab, Sep::Nothing];
 
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Sep::Line => "New line",
             Sep::Space => "Space",
@@ -57,9 +57,9 @@ pub(super) enum Style {
 }
 
 impl Style {
-    const ALL: [Style; 3] = [Style::Plain, Style::Numbered, Style::Bulleted];
+    pub(super) const ALL: [Style; 3] = [Style::Plain, Style::Numbered, Style::Bulleted];
 
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Style::Plain => "Plain",
             Style::Numbered => "Numbered",
@@ -97,6 +97,14 @@ pub(super) struct JoinOptions {
     pub order: Order,
 }
 
+/// A dispatched batch in its resolved order. It holds no clipboard data or destination.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct BatchRecipe {
+    pub ids: Vec<i64>,
+    pub mode: Option<BatchMode>,
+    pub opts: JoinOptions,
+}
+
 /// The text of the chosen clips (each without its trailing line breaks), and how many were left out.
 pub(super) struct Pieces {
     pub items: Vec<(i64, String)>,
@@ -115,19 +123,31 @@ impl Drop for Pieces {
     }
 }
 
+fn order_clips<T: Copy>(items: &mut [T], order: Order, newest: &[T])
+where
+    T: PartialEq,
+{
+    let rank = |id: &T| newest.iter().position(|value| value == id).unwrap_or(usize::MAX);
+    match order {
+        Order::Chosen => {}
+        Order::Newest => items.sort_by_key(rank),
+        Order::Oldest => items.sort_by_key(|id| std::cmp::Reverse(rank(id))),
+    }
+}
+
 /// The clips joined as `opts` say. `order_ids` is the history order, newest first (for the two
 /// history orders); a clip not in it counts as the oldest.
 pub(super) fn compose(items: &[(i64, String)], opts: &JoinOptions, order_ids: &[i64], line_break: &str) -> String {
-    let rank = |id: i64| order_ids.iter().position(|k| *k == id).unwrap_or(usize::MAX);
-    let mut order: Vec<usize> = (0..items.len()).collect();
+    let mut order: Vec<&(i64, String)> = items.iter().collect();
+    let rank = |id| order_ids.iter().position(|&key| key == id).unwrap_or(usize::MAX);
     match opts.order {
         Order::Chosen => {}
-        Order::Newest => order.sort_by_key(|i| rank(items[*i].0)),
-        Order::Oldest => order.sort_by_key(|i| std::cmp::Reverse(rank(items[*i].0))),
+        Order::Newest => order.sort_by_key(|item| rank(item.0)),
+        Order::Oldest => order.sort_by_key(|item| std::cmp::Reverse(rank(item.0))),
     }
     let sep = opts.sep.text(line_break);
     let mut out = String::new();
-    for (n, i) in order.into_iter().enumerate() {
+    for (n, (_, text)) in order.into_iter().enumerate() {
         if n > 0 {
             out.push_str(&sep);
         }
@@ -136,13 +156,13 @@ pub(super) fn compose(items: &[(i64, String)], opts: &JoinOptions, order_ids: &[
             Style::Numbered => out.push_str(&format!("{}. ", n + 1)),
             Style::Bulleted => out.push_str("- "),
         }
-        out.push_str(&items[i].1);
+        out.push_str(text);
     }
     out
 }
 
 /// The first lines of `text`, for the preview.
-fn preview_of(text: &str) -> String {
+pub(super) fn preview_of(text: &str) -> String {
     const LINES: usize = 4;
     const WIDTH: usize = 70;
     let flat = text.replace('\t', "    ");
@@ -246,7 +266,7 @@ impl JoinPanel {
                     BatchMode::Paths => "Save clipboard images to your image save folder and paste image/file paths. Text clips are not included.",
                 }.into(),
                 note:self.note.clone().unwrap_or_else(|| "The destination app chooses which content it accepts.".into()),
-                focus:self.focus,hover:self.hover,
+                focus:self.focus,hover:self.hover,primary_label:None,secondary_label:None,
             };
         }
 
@@ -271,6 +291,8 @@ impl JoinPanel {
             note: self.note.clone().unwrap_or_default(),
             focus: self.focus,
             hover: self.hover,
+            primary_label: None,
+            secondary_label: None,
         }
     }
 }
@@ -487,17 +509,26 @@ impl Controller {
     /// on the card.
     fn join_paste(&mut self, p: &mut dyn Platform) {
         if self.join_images(p,false) {return;}
-        let Some((id, text, used, opts, warned)) = self.open.as_ref().and_then(|o| {
+        let Some((id, text, _used, opts, warned, ids)) = self.open.as_ref().and_then(|o| {
             let j = o.ui.join.as_ref()?;
             let first = j.pieces.items.first()?.0;
-            Some((first, j.text(p.line_break()), j.pieces.items.len(), j.opts, o.ui.warned))
+            let mut ids: Vec<_> = j.pieces.items.iter().map(|(id, _)| *id).collect();
+            order_clips(&mut ids, j.opts.order, &j.order_ids);
+            Some((first, j.text(p.line_break()), j.pieces.items.len(), j.opts, o.ui.warned, ids))
         }) else {
             return;
         };
         self.join_last = opts;
-        self.joined_paste = Some(used);
+        let snapshot = zeroize::Zeroizing::new(text.clone());
         let checked = self.paste_item(p, id, Some(text), warned);
         self.joined_paste = None;
+        if matches!(checked, PasteCheck::Sent) {
+            self.remember_batch(p, BatchRecipe {
+                ids,
+                mode: None,
+                opts: JoinOptions { order: Order::Chosen, ..opts },
+            }, Some(&snapshot));
+        }
         if let PasteCheck::Warn(lines) = checked {
             if let Some(o) = self.open.as_mut() {
                 o.ui.warned = true;

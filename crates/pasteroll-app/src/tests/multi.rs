@@ -51,6 +51,202 @@ fn four() -> H {
     H::new(&[Clip::Text("a"), Clip::Text("b"), Clip::Text("c"), Clip::Text("d")])
 }
 
+impl H {
+    fn click_batch_menu_item(&mut self, name: &str) {
+        self.right_click_row(0);
+        let vm = self.vm();
+        let index = vm.menu.as_ref().unwrap().items.iter().position(|item| item == name)
+            .expect("the batch action is available");
+        let (w, h) = self.p.window();
+        let geometry = pasteroll_render::geometry(&vm, (w as f32, h as f32), 1.0);
+        self.click_at(geometry.menu_items[index]);
+    }
+
+    fn send_two_text_clips(&mut self) {
+        let generation = self.open();
+        self.key_ev(generation, Key::CtrlM);
+        self.click_row(0, Modifiers::default());
+        self.click_row(1, Modifiers::default());
+        self.enter(generation);
+        assert_eq!(self.p.pastes.len(), 1);
+    }
+}
+
+#[test]
+fn replay_sends_the_last_batch_to_the_new_destination() {
+    let mut h = four();
+    h.send_two_text_clips();
+    h.p.foreground = Some(target(2, "editor.exe"));
+    h.p.current = 2;
+    h.open();
+    h.click_batch_menu_item("Replay last batch");
+    assert_eq!(h.pasted_texts(), ["d\nc", "d\nc"]);
+    assert_eq!(h.p.pastes.len(), 2);
+    assert!(!h.c.is_open());
+}
+
+#[test]
+fn replay_edit_replaces_text_and_keeps_the_other_clips() {
+    let mut h = four();
+    h.send_two_text_clips();
+    h.c.store().borrow_mut().add_text("revised prompt", h.p.secs + 3).unwrap();
+    h.open();
+    h.click_batch_menu_item("Edit last batch...");
+    let card = h.card_geometry();
+    h.click_at(card.copy);
+    assert!(h.card().unwrap().preview.contains("revised prompt"));
+    let card = h.card_geometry();
+    h.click_at(card.paste);
+    assert_eq!(h.p.pastes.len(), 1, "choosing the replacement only edits the draft");
+    let card = h.card_geometry();
+    h.click_at(card.paste);
+    assert_eq!(h.pasted_texts(), ["d\nc", "revised prompt\nc"]);
+}
+
+#[test]
+fn replay_missing_clip_requires_an_edit_and_cancel_leaves_the_batch_available() {
+    let mut h = four();
+    let original = h.c.store().borrow().recent_text_ids(4).unwrap()[1];
+    h.send_two_text_clips();
+    h.c.store().borrow_mut().trash(original, h.p.secs).unwrap();
+    let generation = h.open();
+    h.click_batch_menu_item("Replay last batch");
+    assert!(h.card().unwrap().preview.contains("Unavailable clip"));
+    assert_eq!(h.p.pastes.len(), 1);
+    h.key_ev(generation, Key::Escape);
+    assert!(h.card().is_none());
+    h.c.store().borrow_mut().restore(original).unwrap();
+    h.click_batch_menu_item("Replay last batch");
+    assert_eq!(h.pasted_texts(), ["d\nc", "d\nc"]);
+}
+
+#[test]
+fn replay_is_forgotten_when_history_is_cleared_even_if_original_clips_survive() {
+    let mut h = four();
+    let store = h.c.store();
+    let ids = store.borrow().recent_text_ids(2).unwrap();
+    for id in ids {
+        store.borrow_mut().set_pinned(id, true).unwrap();
+    }
+    h.send_two_text_clips();
+    store.borrow_mut().clear(true).unwrap();
+    h.open();
+    h.right_click_row(0);
+    assert!(!h.vm().menu.unwrap().items.iter().any(|item| item.contains("last batch")));
+}
+
+#[test]
+fn replay_edit_keeps_mixed_attachments_and_stops_on_focus_change() {
+    let mut h = H::new(&[Clip::Color(10), Clip::Color(200), Clip::Text("original prompt")]);
+    h.p.staged_paste_supported = true;
+    h.p.desktop = Some(h.dir.clone());
+    let generation = h.open();
+    h.key_ev(generation, Key::CtrlM);
+    for row in 0..3 {
+        h.click_row(row, Modifiers::default());
+    }
+    h.enter(generation);
+    h.wait_for(|h| h.p.pastes.len() == 1);
+    h.p.now_ms += 500;
+    h.send(Event::Tick);
+    let original_files = match &h.p.clipboard[1] {
+        Payload::Files(files) => files.clone(),
+        _ => panic!("expected two attachments"),
+    };
+    assert_eq!(original_files.len(), 2);
+
+    h.c.store().borrow_mut().add_text("revised prompt", h.p.secs + 4).unwrap();
+    h.open();
+    h.click_batch_menu_item("Edit last batch...");
+    let card = h.card_geometry();
+    h.click_at(card.copy);
+    let card = h.card_geometry();
+    h.click_at(card.paste);
+    let card = h.card_geometry();
+    h.click_at(card.paste);
+    h.wait_for(|h| h.p.pastes.len() == 3);
+    assert_eq!(h.pasted_texts(), ["original prompt", "revised prompt"]);
+    h.p.current = 2;
+    h.p.now_ms += 500;
+    h.send(Event::Tick);
+    assert_eq!(h.p.pastes.len(), 3, "the attachments must not follow focus");
+
+    h.p.foreground = Some(target(2, "editor.exe"));
+    h.open();
+    h.click_batch_menu_item("Replay last batch");
+    h.wait_for(|h| h.p.pastes.len() == 4);
+    assert_eq!(h.pasted_texts().last().unwrap(), "original prompt");
+    h.p.now_ms += 500;
+    h.send(Event::Tick);
+    let Payload::Files(files) = &h.p.clipboard[4] else { panic!("expected attachments") };
+    assert_eq!(files.len(), 2);
+    for (first, replayed) in original_files.iter().zip(files) {
+        assert_eq!(std::fs::read(first).unwrap(), std::fs::read(replayed).unwrap());
+    }
+}
+
+#[test]
+fn antigravity_gets_the_text_and_each_native_image_and_history_keeps_the_batch() {
+    let mut h = H::new(&[Clip::Color(10), Clip::Color(120), Clip::Text("first"), Clip::Text("second")]);
+    h.p.foreground = Some(target(1, "Antigravity.exe"));
+    h.p.staged_paste_supported = true;
+    h.p.desktop = Some(h.dir.clone());
+    let generation = h.open();
+    h.key_ev(generation, Key::CtrlM);
+    for row in 0..4 {
+        h.click_row(row, Modifiers::default());
+    }
+    h.enter(generation);
+    h.wait_for(|h| h.p.pastes.len() == 1);
+    assert_eq!(h.pasted_texts(), ["second\nfirst"]);
+    for expected in [120, 10] {
+        h.p.now_ms += 500;
+        h.send(Event::Tick);
+        let Some(Payload::Image(bytes)) = h.p.clipboard.last() else { panic!("native image expected") };
+        assert_eq!(pasteroll_core::image::decode_png(bytes).unwrap().pixels[0], expected);
+    }
+    assert_eq!(h.p.pastes.len(), 3);
+    h.open();
+    let vm = h.vm();
+    assert_eq!(vm.rows[0].title, "Batch · 4 clips");
+    let pasteroll_render::Body::Batch { text, images } = vm.body else { panic!("batch preview expected") };
+    assert_eq!(images.len(), 2);
+    assert_eq!(text, "second\nfirst");
+}
+
+#[test]
+fn saved_batch_click_pastes_full_images_and_text_after_source_clips_are_removed() {
+    for exe in ["Antigravity.exe", "codex.exe"] {
+        let (mut h, _) = H::window_session(
+            &[Clip::Gradient(800, 400), Clip::Color(62), Clip::Text("caption")], exe,
+        );
+        h.p.staged_paste_supported = true;
+        let store = h.c.store();
+        let ids: Vec<_> = store.borrow().search_rows().unwrap().into_iter().map(|row| row.id).collect();
+        let batch = store.borrow_mut().add_batch(&ids, "caption", h.p.secs + 1).unwrap();
+        for id in ids { store.borrow_mut().delete(id).unwrap(); }
+        let generation = h.open();
+        assert_eq!(h.c.current_id(), Some(batch));
+        h.click_to_paste(generation);
+        h.wait_for(|h| !h.p.pastes.is_empty());
+        assert_eq!(h.pasted_texts(), ["caption"]);
+        for _ in 0..2 {
+            h.p.now_ms += 500;
+            h.send(Event::Tick);
+        }
+        let pngs: Vec<Vec<u8>> = h.p.clipboard.iter().skip(1).flat_map(|payload| match payload {
+            Payload::Image(bytes) => vec![bytes.clone()],
+            Payload::Files(paths) => paths.iter().map(|p| std::fs::read(p).unwrap()).collect(),
+            _ => panic!("expected images in the target's paste format"),
+        }).collect();
+        assert_eq!(pngs.len(), 2);
+        assert_eq!(pasteroll_core::image::decode_png(&pngs[0]).unwrap().pixels[0], 62);
+        let gradient = pasteroll_core::image::decode_png(&pngs[1]).unwrap();
+        assert_eq!((gradient.width, gradient.height), (800, 400));
+        assert_eq!(store.borrow().count().unwrap(), 1, "pasting a saved batch must not create another batch");
+    }
+}
+
 #[test]
 fn ctrl_click_chooses_a_clip_and_again_takes_it_out() {
     let mut h = four();

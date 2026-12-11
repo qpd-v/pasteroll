@@ -15,6 +15,7 @@
 mod collapse;
 mod editor;
 mod joinpanel;
+mod replay;
 mod keep;
 mod multi;
 mod imagebatch;
@@ -158,6 +159,7 @@ enum BodyState {
     /// `san.display` is drawn; `orig` is the real text (UTF-16) that a selection maps back to.
     Text { san: Sanitized, orig: Vec<u16> },
     Image(Option<Arc<pasteroll_core::image::Rgba>>),
+    Batch { text: String, images: Vec<Arc<pasteroll_core::image::Rgba>> },
     Message(String),
 }
 
@@ -169,7 +171,7 @@ impl Drop for BodyState {
                 san.display.zeroize();
                 orig.zeroize();
             }
-            BodyState::Message(m) => m.zeroize(),
+            BodyState::Message(m) | BodyState::Batch { text: m, .. } => m.zeroize(),
             BodyState::Image(_) => {}
         }
     }
@@ -234,6 +236,7 @@ struct Ui {
     menu: Option<multi::Menu>,
     /// The options card for pasting several clips together, while it is open.
     join: Option<joinpanel::JoinPanel>,
+    replay: Option<replay::ReplayDraft>,
     /// Multi-paste is switched on (its button): a plain click chooses a clip.
     multi_on: bool,
     /// The tall card turning into a one-line row while clips are being chosen, and back.
@@ -340,6 +343,8 @@ pub struct Controller {
     row_cache: HashMap<i64, RowInfo>,
     /// Set while a multi-paste is being pasted: how many clips went into the text (see `multi.rs`).
     joined_paste: Option<usize>,
+    last_batch: Option<joinpanel::BatchRecipe>,
+    history_clear_revision: Option<i64>,
     image_batch: Option<imagebatch::Pending>,
     staged_paste: Option<imagebatch::Staged>,
     attachment_retry: Option<imagebatch::Retry>,
@@ -437,6 +442,7 @@ pub fn utc_date_time(secs: i64) -> String {
 /// Whether a paste went ahead or needs the user's go-ahead first.
 enum PasteCheck {
     Done,
+    Sent,
     /// A multi-line text into a terminal: this many lines.
     Warn(usize),
 }
@@ -481,6 +487,8 @@ impl Controller {
             last_maintain_ms: None,
             row_cache: HashMap::new(),
             joined_paste: None,
+            last_batch: None,
+            history_clear_revision: None,
             image_batch: None,
             staged_paste: None,
             attachment_retry: None,
@@ -644,6 +652,9 @@ impl Controller {
         let now = p.now_ms();
         if matches!(ev, Event::Tick | Event::Wake) { self.poll_saved_ocr(p, now); }
         self.expire_attachment_retry(now);
+        if matches!(ev, Event::Activate | Event::BrowseAt(..)) {
+            self.sync_replay_history();
+        }
         // Processing an event proves the UI thread is alive just as a tick does; under key repeat
         // the timer message can be starved by the posted ones.
         if !matches!(ev, Event::Tick) {
@@ -674,9 +685,10 @@ impl Controller {
         // the image editor is modal: it takes every event meant for the carousel
         let consumed = self.editor.is_some() && self.editor_event(p, ev, now);
         // so is the multi-paste options card
-        let card = !consumed && self.open.as_ref().is_some_and(|o| o.ui.join.is_some()) && self.join_event(p, ev, now);
+        let replay = !consumed && self.open.as_ref().is_some_and(|o| o.ui.replay.is_some()) && self.replay_event(p, ev, now);
+        let card = !consumed && !replay && self.open.as_ref().is_some_and(|o| o.ui.join.is_some()) && self.join_event(p, ev, now);
         match ev {
-            _ if consumed || card => {}
+            _ if consumed || replay || card => {}
             Event::Activate => {
                 self.last_activity_ms = now;
                 self.activate(p, now);
@@ -878,6 +890,7 @@ impl Controller {
                 pick_anchor: None,
                 menu: None,
                 join: None,
+                replay: None,
             },
         });
         p.input_active(true);
@@ -1378,7 +1391,19 @@ impl Controller {
         }
         let Some(id) = self.open.as_ref().and_then(Open::current_id) else { return };
         let kind = self.store.borrow().kind(id);
-        let body = match kind {
+        let batch = {
+            let store = self.store.borrow();
+            store.info(id).ok().flatten().filter(|info| info.is_batch())
+                .and_then(|_| store.batch_preview(id).ok().flatten())
+        };
+        let body = if let Some(mut batch) = batch {
+            use zeroize::Zeroize;
+            let text: String = batch.text.chars().take(PREVIEW_CHARS).collect();
+            let images = batch.images.iter().filter_map(|png| pasteroll_core::image::decode_png(png))
+                .map(Arc::new).collect();
+            batch.text.zeroize();
+            BodyState::Batch { text: sanitize(&text).display, images }
+        } else { match kind {
             Ok(Some(Kind::Image)) => {
                 self.preview_gen += 1;
                 match self.cached_thumb(id) {
@@ -1412,7 +1437,7 @@ impl Controller {
                 }
             }
             _ => BodyState::Message("No preview available.".into()),
-        };
+        }};
         if let Some(o) = self.open.as_mut() {
             o.ui.body = body;
             o.ui.selection = None;
@@ -2139,6 +2164,12 @@ impl Controller {
             self.cancel(p, "target runs at a higher privilege level; not pasting");
             return PasteCheck::Done;
         }
+        if selection.is_none() && self.store.borrow().info(id).ok().flatten()
+            .is_some_and(|info| info.is_attachment_batch())
+        {
+            self.start_image_batch(p, vec![id], false, false);
+            return PasteCheck::Done;
+        }
         let (payload, whole) = match selection {
             Some(t) => (Payload::Text(t), false),
             None => {
@@ -2187,7 +2218,7 @@ impl Controller {
             (Payload::Image(_), _) => "image".to_owned(),
         };
         p.log(&format!("pasted {what} with {key:?}"));
-        PasteCheck::Done
+        PasteCheck::Sent
     }
 
     /// Saves the image candidate as a new PNG on the Desktop. Not a clipboard operation: nothing
@@ -2414,18 +2445,20 @@ impl Controller {
                         };
                         RowInfo { kind: RowKind::Files, pinned: i.pinned, title, meta: format!("{} file(s)", i.files), multi: 0, ratio: 0.0 }
                     }
-                    Kind::Text => RowInfo {
+                    Kind::Text => { let batch = i.is_batch(); RowInfo {
                         kind: RowKind::Text,
                         pinned: i.pinned,
-                        title: i.search,
-                        meta: if i.joined > 1 {
+                        title: if batch { format!("Batch · {} clips", i.joined) } else { i.search },
+                        meta: if batch {
+                            format!("Batch · {} images", i.height)
+                        } else if i.joined > 1 {
                             format!("Multi-paste, {} clips, {} characters", i.joined, thousands(i.total_chars))
                         } else {
                             format!("Text, {} characters", thousands(i.total_chars))
                         },
                         multi: i.joined.min(u32::MAX as usize) as u32,
                         ratio: 0.0,
-                    },
+                    }},
                 },
                 _ => RowInfo { kind: RowKind::Text, pinned: false, title: "(unreadable)".into(), meta: String::new(), multi: 0, ratio: 0.0 },
             };
@@ -2473,6 +2506,7 @@ impl Controller {
         vm.body = match &open.ui.body {
             BodyState::Text { san, .. } => Body::Text { display: san.display.clone(), selection, scroll },
             BodyState::Image(img) => Body::Image(img.clone()),
+            BodyState::Batch { text, images } => Body::Batch { text: text.clone(), images: images.clone() },
             BodyState::Message(m) => Body::Message(m.clone()),
         };
         if let (BodyState::Text { san, .. }, false) = (&open.ui.body, words.is_empty()) {
@@ -2513,9 +2547,11 @@ impl Controller {
             vm.picked = ids.iter().map(|id| picks.contains(id)).collect();
             vm.menu = menu_state.map(|m| {
                 let clips = if m.target.is_some() { 1 } else { picks.len().max(1) };
-                m.view(clips, !picks.is_empty(), &self.move_menu_items(), self.attachment_retry.is_some())
+                m.view(clips, !picks.is_empty(), &self.move_menu_items(), self.attachment_retry.is_some(), self.last_batch.is_some())
             });
-            vm.panel = open.ui.join.as_ref().map(joinpanel::JoinPanel::view);
+            vm.panel = open.ui.replay.as_ref()
+                .map(|draft| draft.view(self.status.as_ref().map(|s| s.text.as_str())))
+                .or_else(|| open.ui.join.as_ref().map(joinpanel::JoinPanel::view));
         }
         for &id in &ids {
             let (kind, pinned, mut title, meta, multi) = self.row_info(id);

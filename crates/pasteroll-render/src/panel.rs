@@ -33,6 +33,9 @@ pub struct PanelView {
     /// Where the keyboard is: a group, then Paste, Copy, Cancel.
     pub focus: usize,
     pub hover: Option<PanelHit>,
+    /// Overrides the secondary button on the replay editor.
+    pub primary_label: Option<&'static str>,
+    pub secondary_label: Option<&'static str>,
 }
 
 /// Where everything on the card is (DIP).
@@ -65,6 +68,8 @@ pub fn panel_geometry(vm: &ViewModel, size_dip: (f32, f32)) -> Option<PanelGeome
     let y = 26.0;
     let inner = w - 2.0 * PAD;
     let mut gy = y + 46.0;
+    let group_h = if p.groups.len() > 3 { 46.0 } else { GROUP_H };
+    let preview_h = PREVIEW_H.min((size_dip.1 - gy - group_h * p.groups.len() as f32 - 104.0).max(20.0));
     let (mut labels, mut chips) = (Vec::new(), Vec::new());
     for g in &p.groups {
         labels.push(Rect { x: x + PAD, y: gy, w: inner, h: 16.0 });
@@ -76,11 +81,11 @@ pub fn panel_geometry(vm: &ViewModel, size_dip: (f32, f32)) -> Option<PanelGeome
                 .map(|i| Rect { x: x + PAD + i as f32 * (cw + gap), y: gy + 18.0, w: cw, h: CHIP_H })
                 .collect(),
         );
-        gy += GROUP_H;
+        gy += group_h;
     }
     let preview_label = Rect { x: x + PAD, y: gy, w: inner, h: 16.0 };
-    let preview = Rect { x: x + PAD, y: gy + 18.0, w: inner, h: PREVIEW_H };
-    let note = Rect { x: x + PAD, y: preview.y + PREVIEW_H + 6.0, w: inner, h: 16.0 };
+    let preview = Rect { x: x + PAD, y: gy + 18.0, w: inner, h: preview_h };
+    let note = Rect { x: x + PAD, y: preview.y + preview_h + 6.0, w: inner, h: 16.0 };
     let by = note.y + 22.0;
     let (cw, pw) = (84.0, 104.0);
     let cancel = Rect { x: x + w - PAD - cw, y: by, w: cw, h: BUTTON_H };
@@ -141,7 +146,7 @@ impl Renderer {
                     cv.fill(r, 6.0, if hot { (66, 66, 78) } else { FIELD }, 1.0);
                     cv.stroke(r, 6.0, MENU_BORDER, 1.0, 1.0);
                 }
-                if on && focused {
+                if focused && (hot || on) {
                     cv.stroke(Rect { x: r.x - 2.0, y: r.y - 2.0, w: r.w + 4.0, h: r.h + 4.0 }, 8.0, FOREGROUND, 0.9, 1.3);
                 }
                 let tw = self.measure(opt, FONT_PX * s, 18.0 * s) / s;
@@ -168,7 +173,7 @@ impl Renderer {
             let n = g.note;
             self.draw_text(cv, &p.note, (n.x * s, n.y * s), SMALL_PX * s, 16.0 * s, Some(n.w * s), Wrap::None, DANGER, scaled(n, s));
         }
-        let buttons = [(g.paste, "Paste", PanelHit::Paste, 1usize), (g.copy, "Copy", PanelHit::Copy, 2), (g.cancel, "Cancel", PanelHit::Cancel, 3)];
+        let buttons = [(g.paste, p.primary_label.unwrap_or("Paste"), PanelHit::Paste, 1usize), (g.copy, p.secondary_label.unwrap_or("Copy"), PanelHit::Copy, 2), (g.cancel, "Cancel", PanelHit::Cancel, 3)];
         for (r, text, hit, slot) in buttons {
             let hot = p.hover == Some(hit);
             let primary = hit == PanelHit::Paste;
@@ -214,6 +219,8 @@ mod tests {
                 note: String::new(),
                 focus: 0,
                 hover: None,
+                primary_label: None,
+                secondary_label: None,
             }),
             ..ViewModel::default()
         }

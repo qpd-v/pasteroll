@@ -220,6 +220,10 @@ pub enum PinResult {
     Missing,
 }
 
+mod batches;
+pub use batches::{BatchPart, BatchPreview};
+use batches::decode_batch_text;
+
 pub struct Store {
     conn: Connection,
     vault: Vault,
@@ -732,6 +736,15 @@ impl Store {
         self.rows_where("trashed IS NULL", limit, false)
     }
 
+    /// IDs for the replacement picker, without loading any clipboard payloads.
+    pub fn recent_text_ids(&self, limit: usize) -> Result<Vec<i64>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM clips WHERE trashed IS NULL AND kind = ?1 ORDER BY ord DESC, id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![Kind::Text as i64, limit.min(i64::MAX as usize) as i64], |row| row.get(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// Search records of the clips in the recycle bin, newest first.
     pub fn trash_rows(&self) -> Result<Vec<SearchRow>, StoreError> {
         self.rows_where("trashed IS NOT NULL", i64::MAX as usize, false)
@@ -774,7 +787,9 @@ impl Store {
             let preview = match kind {
                 Kind::Image => Preview { kind, text: String::new(), truncated: false, total_chars: 0 },
                 _ => {
-                    let s = String::from_utf8_lossy(&plain);
+                    let batch = (kind == Kind::Text)
+                        .then(|| decode_batch_text(&plain)).flatten();
+                    let s = batch.map_or_else(|| String::from_utf8_lossy(&plain), std::borrow::Cow::Borrowed);
                     let total_chars = s.chars().count();
                     let mut it = s.char_indices();
                     match it.nth(max_chars) {
@@ -791,7 +806,10 @@ impl Store {
     /// Full text of a text clip (for a whole-clip paste).
     pub fn text(&self, id: i64) -> Result<Option<String>, StoreError> {
         Ok(self.body(id)?.and_then(|(k, mut plain)| {
-            let text = (k == Kind::Text).then(|| String::from_utf8_lossy(&plain).into_owned());
+            let text = (k == Kind::Text).then(|| {
+                decode_batch_text(&plain).map(str::to_owned)
+                    .unwrap_or_else(|| String::from_utf8_lossy(&plain).into_owned())
+            });
             plain.zeroize();
             text
         }))
@@ -915,14 +933,30 @@ impl Store {
         Ok(n)
     }
 
+    /// Changes only on explicit history clear, including when a separate store handle cleared it.
+    pub fn history_clear_revision(&self) -> Result<i64, StoreError> {
+        Ok(self.meta_i64("history_clear_revision")?.unwrap_or(0))
+    }
+
     /// Deletes every clip (optionally keeping pinned ones), the recycle bin included. Returns how
     /// many were removed.
     pub fn clear(&mut self, keep_pinned: bool) -> Result<usize, StoreError> {
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let revision: Option<Vec<u8>> = tx.query_row(
+            "SELECT v FROM meta WHERE k = 'history_clear_revision'", [], |row| row.get(0)
+        ).optional()?;
+        let revision = revision.and_then(|bytes| bytes.try_into().ok()).map(i64::from_le_bytes)
+            .unwrap_or(0).wrapping_add(1);
         let n = if keep_pinned {
-            self.conn.execute("DELETE FROM clips WHERE (pinned = 0 AND NOT EXISTS(SELECT 1 FROM roll_clips WHERE roll_clips.clip_id = clips.id)) OR trashed IS NOT NULL", [])?
+            tx.execute("DELETE FROM clips WHERE (pinned = 0 AND NOT EXISTS(SELECT 1 FROM roll_clips WHERE roll_clips.clip_id = clips.id)) OR trashed IS NOT NULL", [])?
         } else {
-            self.conn.execute("DELETE FROM clips", [])?
+            tx.execute("DELETE FROM clips", [])?
         };
+        tx.execute(
+            "INSERT INTO meta(k, v) VALUES('history_clear_revision', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+            [revision.to_le_bytes().as_slice()],
+        )?;
+        tx.commit()?;
         self.recount()?;
         self.scrub()?;
         Ok(n)

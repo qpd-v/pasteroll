@@ -42,6 +42,8 @@ pub(super) struct Menu {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MenuEntry {
     RetryAttachments,
+    ReplayBatch,
+    EditBatch,
     Copy,
     SaveAs,
     ClearChoice,
@@ -51,9 +53,10 @@ pub(super) enum MenuEntry {
 impl MenuEntry {
     /// The lines, in order: "Save as..." only for a single clip, "Clear selection" only while
     /// something is chosen.
-    pub(super) fn all(has_picks: bool, clips: usize, retry: bool) -> Vec<MenuEntry> {
+    pub(super) fn all(has_picks: bool, clips: usize, retry: bool, replay: bool) -> Vec<MenuEntry> {
         let mut v = vec![MenuEntry::Copy];
         if retry { v.push(MenuEntry::RetryAttachments); }
+        if replay { v.extend([MenuEntry::ReplayBatch, MenuEntry::EditBatch]); }
         if clips == 1 {
             v.push(MenuEntry::SaveAs);
         }
@@ -68,7 +71,7 @@ impl MenuEntry {
 impl Menu {
     /// `clips` is how many clips the menu acts on, `has_picks` whether any are chosen, `move_items`
     /// the lines of the "Move to roll" menu.
-    pub(super) fn view(self, clips: usize, has_picks: bool, move_items: &[String], retry: bool) -> MenuView {
+    pub(super) fn view(self, clips: usize, has_picks: bool, move_items: &[String], retry: bool, replay: bool) -> MenuView {
         if let MenuKind::Pin(_) = self.kind {
             let (items, dots) = super::pins::menu_entries();
             return MenuView { items, at: self.at, hover: self.hover, dots };
@@ -76,11 +79,13 @@ impl Menu {
         if self.kind == MenuKind::MoveTo {
             return MenuView { items: move_items.to_vec(), at: self.at, hover: self.hover, dots: Vec::new() };
         }
-        let items = MenuEntry::all(has_picks, clips, retry)
+        let items = MenuEntry::all(has_picks, clips, retry, replay)
             .into_iter()
             .map(|e| match e {
                 MenuEntry::Copy if clips > 1 => format!("Copy {clips} clips"),
                 MenuEntry::Copy => "Copy".to_owned(),
+                MenuEntry::ReplayBatch => "Replay last batch".to_owned(),
+                MenuEntry::EditBatch => "Edit last batch...".to_owned(),
                 MenuEntry::RetryAttachments => "Retry attachments only".to_owned(),
                 MenuEntry::SaveAs => "Save as...".to_owned(),
                 MenuEntry::ClearChoice => "Clear selection".to_owned(),
@@ -258,8 +263,10 @@ impl Controller {
                         return true;
                     }
                     if let (Hit::MenuItem(i), Some(MenuKind::Picks)) = (hit, kind) {
-                        match MenuEntry::all(has_picks, ids.len(), self.attachment_retry.is_some()).get(i) {
+                        match MenuEntry::all(has_picks, ids.len(), self.attachment_retry.is_some(), self.last_batch.is_some()).get(i) {
                             Some(MenuEntry::RetryAttachments) => self.retry_attachments(p),
+                            Some(MenuEntry::ReplayBatch) => self.open_last_batch(p, true),
+                            Some(MenuEntry::EditBatch) => self.open_last_batch(p, false),
                             Some(MenuEntry::Copy) => self.copy_ids(p, ids, None, now),
                             Some(MenuEntry::SaveAs) => {
                                 if let Some(id) = ids.first().copied() {
@@ -519,6 +526,25 @@ impl Controller {
         }
     }
 
+    pub(super) fn remember_batch(&mut self, p: &mut dyn Platform, recipe: super::joinpanel::BatchRecipe, text: Option<&str>) {
+        if !self.is_paused() && recipe.ids.len() > 1 {
+            let mut st = self.store.borrow_mut();
+            let snapshot = zeroize::Zeroizing::new(text.map(str::to_owned).unwrap_or_else(|| {
+                recipe.ids.iter().filter_map(|&id| {
+                    if let Some(text) = st.text(id).ok().flatten() {
+                        Some(text)
+                    } else {
+                        st.files(id).ok().flatten().map(|files| files.join("\n"))
+                    }
+                }).collect::<Vec<_>>().join(p.line_break())
+            }));
+            if let Err(error) = st.add_batch(&recipe.ids, &snapshot, p.now_secs()) {
+                p.log(&format!("could not keep the batch in history: {error}"));
+            }
+        }
+        self.last_batch = Some(recipe);
+    }
+
     /// Enter, or a click where the text should go, with clips chosen.
     pub(super) fn confirm_picks(&mut self, p: &mut dyn Platform) {
         let Some(open) = self.open.as_ref() else { return };
@@ -548,9 +574,18 @@ impl Controller {
                 }
             },
         };
-        self.joined_paste = joined;
+        let snapshot = zeroize::Zeroizing::new(selection.as_ref().cloned().unwrap_or_default());
+        // The batch entry replaces the plain joined-text history entry for a complete batch.
+        self.joined_paste = joined.filter(|n| *n != picks.len());
         let checked = self.paste_item(p, id, selection, warned);
         self.joined_paste = None;
+        if matches!(checked, PasteCheck::Sent) && joined == Some(picks.len()) {
+            self.remember_batch(p, super::joinpanel::BatchRecipe {
+                ids: picks,
+                mode: None,
+                opts: super::joinpanel::JoinOptions::default(),
+            }, Some(&snapshot));
+        }
         if let PasteCheck::Warn(lines) = checked {
             if let Some(o) = self.open.as_mut() {
                 o.ui.warned = true;
@@ -582,7 +617,14 @@ impl Controller {
     /// Copies these clips (joined, when there are several), or `highlighted`, the part of the shown
     /// clip that is selected.
     pub(super) fn copy_ids(&mut self, p: &mut dyn Platform, ids: Vec<i64>, highlighted: Option<String>, now: u64) {
-        if ids.len()>1 && self.attachments_chosen(&ids) {self.start_image_batch(p,ids,true,false);return;}
+        if highlighted.is_none() && self.attachments_chosen(&ids)
+            && (ids.len() > 1 || ids.first().is_some_and(|&id| {
+                self.store.borrow().info(id).ok().flatten().is_some_and(|info| info.is_attachment_batch())
+            }))
+        {
+            self.start_image_batch(p, ids, true, false);
+            return;
+        }
         let (payload, used, skipped) = match ids.as_slice() {
             _ if highlighted.is_some() => (Payload::Text(highlighted.unwrap_or_default()), 1, 0),
             [] => return, // nothing matches the search
