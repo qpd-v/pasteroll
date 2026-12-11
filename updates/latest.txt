@@ -1,6 +1,5 @@
 pasteroll-update-latest 1
-version 0.1.0-beta.25
-note Find copied images by the words inside them using local OCR.
-note Turn Image OCR off in Settings or manually scan existing images.
-note Paste selected text, images, and files into chat composers with one click.
-note Ctrl+E opens optional paste controls.
+version 0.1.0-beta.26
+note Paste a saved batch again with its text and full-resolution images.
+note Use Replay last batch or Edit last batch from the carousel menu.
+note Mixed pastes in Google Antigravity on Windows send each image separately.
