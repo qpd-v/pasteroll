@@ -12,14 +12,14 @@ pub const DEFAULT_CLIPS: u64 = 1_000;
 pub const UI_MAX_CLIPS: u64 = 100_000;
 pub const HARD_MAX_CLIPS: u64 = 1_000_000;
 
-pub const DEFAULT_BYTES: u64 = 500 * MB;
+pub const DEFAULT_BYTES: u64 = 1024 * MB;
 pub const UI_MAX_BYTES: u64 = 10 * GB;
 pub const HARD_MAX_BYTES: u64 = 100 * GB;
 
 pub const DEFAULT_AGE_DAYS: u32 = 90;
 pub const HARD_MAX_AGE_DAYS: u32 = 36_500;
 
-pub const DEFAULT_CLIP_BYTES: u64 = 16 * MB;
+pub const DEFAULT_CLIP_BYTES: u64 = 64 * MB;
 pub const UI_MAX_CLIP_BYTES: u64 = 64 * MB;
 /// 256 MB needs chunked sealing (a clip is sealed in one piece, so peak memory is ~3x its size).
 pub const HARD_MAX_CLIP_BYTES: u64 = 64 * MB;
@@ -142,9 +142,9 @@ mod tests {
         assert!(l.problems().is_empty());
         assert!(l.above_ui_maximum().is_empty());
         assert_eq!(l.max_clips, 1_000);
-        assert_eq!(l.max_bytes, 500 * MB);
+        assert_eq!(l.max_bytes, 1024 * MB);
         assert_eq!(l.max_age_days, Some(90));
-        assert_eq!(l.max_clip_bytes, 16 * MB);
+        assert_eq!(l.max_clip_bytes, 64 * MB);
     }
 
     #[test]

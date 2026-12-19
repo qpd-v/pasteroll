@@ -8,7 +8,7 @@
 //! Each worker has its own database connection (WAL mode: readers never block the writer). Results
 //! come back over a channel and the platform's event loop is woken with [`Waker`].
 
-use crate::platform::{Captured, ClipboardSource, Waker};
+use crate::platform::{Captured, ClipboardSource, Skip, Waker};
 use pasteroll_core::image::{self, Rgba};
 use pasteroll_core::Store;
 use std::collections::HashSet;
@@ -198,21 +198,34 @@ impl Workers {
                     }
                     let app = app.as_deref();
                     use zeroize::Zeroize;
-                    let stored = match source.capture() {
-                        Ok(Captured::Text(mut t)) => {
+                    let stored = match source.capture_with_thumb() {
+                        Ok((Captured::Text(mut t), _)) => {
                             let r = store.add_text_from(&t, now_secs(), app);
                             t.zeroize();
                             r
                         }
-                        Ok(Captured::Files(mut f)) => {
+                        Ok((Captured::Files(mut f), _)) => {
                             let r = store.add_files_from(&f, now_secs(), app);
                             f.iter_mut().for_each(|s| s.zeroize());
                             r
                         }
-                        Ok(Captured::Image(mut png)) => {
-                            let r = store.capture_image(&png, now_secs(), app, image_ocr.load(Ordering::SeqCst));
+                        Ok((Captured::Image(mut png), mut thumb)) => {
+                            let r = store.capture_image_with_thumb(
+                                &png,
+                                thumb.as_deref(),
+                                now_secs(),
+                                app,
+                                image_ocr.load(Ordering::SeqCst),
+                            );
                             png.zeroize();
+                            if let Some(t) = thumb.as_mut() {
+                                t.zeroize();
+                            }
                             r
+                        }
+                        Err(Skip::TooLarge) => {
+                            log("skipped clipboard item exceeding size or pixel limit");
+                            continue;
                         }
                         Err(_) => continue,
                     };

@@ -242,8 +242,8 @@ impl Default for EditParams {
 }
 
 /// Output limits: a result larger than this is refused rather than allowed to exhaust memory.
-pub const MAX_OUTPUT_PIXELS: u64 = 40_000_000;
-pub const MAX_OUTPUT_SIDE: u32 = 16_384;
+pub const MAX_OUTPUT_PIXELS: u64 = 85_000_000;
+pub const MAX_OUTPUT_SIDE: u32 = 32_768;
 /// The longest side of the picture the live preview works on.
 pub const PREVIEW_SIDE: u32 = 1400;
 
@@ -858,7 +858,8 @@ mod tests {
     #[test]
     fn too_large_results_are_refused() {
         assert!(too_large((1000, 1000)).is_none());
-        assert!(too_large((20_000, 10)).is_some());
+        assert!(too_large((20_000, 10)).is_none());
+        assert!(too_large((33_000, 10)).is_some());
         assert!(too_large((10_000, 10_000)).is_some());
     }
 

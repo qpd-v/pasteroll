@@ -160,6 +160,16 @@ fn grab(f: &Formats, max_clip: usize) -> std::result::Result<Raw, Skip> {
 
 /// Reads the current clipboard into what the store keeps.
 pub fn capture(f: &Formats, max_clip: usize) -> std::result::Result<Captured, Skip> {
+    capture_inner(f, max_clip, false).map(|(c, _)| c)
+}
+
+/// As [`capture`], also computing the preview thumbnail in the same decode pass for image clips.
+fn capture_inner(
+    f: &Formats,
+    max_clip: usize,
+    build_thumb: bool,
+) -> std::result::Result<(Captured, Option<Vec<u8>>), Skip> {
+    use pasteroll_core::image::ImageError;
     // Phase 2 runs with the clipboard closed.
     match grab(f, max_clip)? {
         Raw::Text(mut b) => {
@@ -172,25 +182,52 @@ pub fn capture(f: &Formats, max_clip: usize) -> std::result::Result<Captured, Sk
             if text.is_empty() {
                 Err(Skip::Unsupported)
             } else {
-                Ok(Captured::Text(text))
+                Ok((Captured::Text(text), None))
             }
         }
-        Raw::Files(b) => hdrop::parse(&b).map(Captured::Files).ok_or(Skip::Unsupported),
-        Raw::Png(b) => {
-            if image::decode_png(&b).is_some() {
-                Ok(Captured::Image(b))
-            } else {
+        Raw::Files(b) => hdrop::parse(&b)
+            .map(|files| (Captured::Files(files), None))
+            .ok_or(Skip::Unsupported),
+        Raw::Png(mut b) => match image::decode_png_checked(&b) {
+            Ok(mut rgba) => {
+                let thumb = if build_thumb { image::thumb_png(&rgba) } else { None };
+                zeroize::Zeroize::zeroize(&mut rgba.pixels);
+                Ok((Captured::Image(b), thumb))
+            }
+            Err(ImageError::TooLarge) => {
+                zeroize::Zeroize::zeroize(&mut b);
+                Err(Skip::TooLarge)
+            }
+            Err(ImageError::Invalid) => {
+                zeroize::Zeroize::zeroize(&mut b);
                 Err(Skip::Unsupported)
             }
-        }
-        Raw::Dib(b) => {
-            let png = image::dib_to_rgba(&b)
-                .and_then(|i| image::encode_png(&i))
-                .ok_or(Skip::Unsupported)?;
+        },
+        Raw::Dib(mut b) => {
+            let mut rgba = match image::dib_to_rgba_checked(&b) {
+                Ok(img) => img,
+                Err(ImageError::TooLarge) => {
+                    zeroize::Zeroize::zeroize(&mut b);
+                    return Err(Skip::TooLarge);
+                }
+                Err(ImageError::Invalid) => {
+                    zeroize::Zeroize::zeroize(&mut b);
+                    return Err(Skip::Unsupported);
+                }
+            };
+            zeroize::Zeroize::zeroize(&mut b);
+            let png = image::encode_png(&rgba);
+            let thumb = if build_thumb && png.is_some() { image::thumb_png(&rgba) } else { None };
+            zeroize::Zeroize::zeroize(&mut rgba.pixels);
+            let mut png = png.ok_or(Skip::Unsupported)?;
             if png.len() > max_clip {
+                zeroize::Zeroize::zeroize(&mut png);
+                if let Some(mut t) = thumb {
+                    zeroize::Zeroize::zeroize(&mut t);
+                }
                 Err(Skip::TooLarge)
             } else {
-                Ok(Captured::Image(png))
+                Ok((Captured::Image(png), thumb))
             }
         }
     }
@@ -347,6 +384,10 @@ impl pasteroll_app::ClipboardSource for WinClipboard {
 
     fn capture(&mut self) -> std::result::Result<Captured, Skip> {
         capture(&self.formats, self.max_clip_bytes)
+    }
+
+    fn capture_with_thumb(&mut self) -> std::result::Result<(Captured, Option<Vec<u8>>), Skip> {
+        capture_inner(&self.formats, self.max_clip_bytes, true)
     }
 
     /// The program that owns the clipboard right now, by executable name.

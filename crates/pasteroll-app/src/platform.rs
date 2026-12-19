@@ -184,6 +184,11 @@ pub trait ClipboardSource: Send {
     /// A number that changes whenever the clipboard content does.
     fn sequence(&mut self) -> u64;
     fn capture(&mut self) -> Result<Captured, Skip>;
+    /// Captures the clipboard and, for images, optionally returns a pre-built preview PNG from the
+    /// same validation decode pass so large screenshots are not decoded twice.
+    fn capture_with_thumb(&mut self) -> Result<(Captured, Option<Vec<u8>>), Skip> {
+        self.capture().map(|c| (c, None))
+    }
     /// The program that most likely produced the current clipboard content (lower-case exe name),
     /// for the per-app capture exclusion list. `None` when it cannot be determined.
     fn source_app(&mut self) -> Option<String> {

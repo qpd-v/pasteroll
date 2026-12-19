@@ -101,9 +101,10 @@ fn aad_body(kind: Kind, uid: &[u8]) -> Vec<u8> {
 
 /// The preview picture for `png`: decoded, shrunk to the preview size, re-encoded small.
 fn make_thumb(png: &[u8]) -> Option<Vec<u8>> {
-    let img = crate::image::decode_png(png)?;
-    let small = crate::image::downscale(&img, crate::image::THUMB_W, crate::image::THUMB_H);
-    crate::image::encode_png_fast(&small)
+    let mut img = crate::image::decode_png(png)?;
+    let out = crate::image::thumb_png(&img);
+    img.pixels.zeroize();
+    out
 }
 
 fn aad_thumb(uid: &[u8]) -> Vec<u8> {
@@ -508,12 +509,27 @@ impl Store {
     }
 
     pub fn capture_image(&mut self, png: &[u8], now: i64, source: Option<&str>, queue_ocr: bool) -> Result<i64, StoreError> {
+        self.capture_image_with_thumb(png, None, now, source, queue_ocr)
+    }
+
+    /// As [`Store::capture_image`], reusing an already-computed preview PNG so newly captured
+    /// large screenshots are not decoded twice in a row.
+    pub fn capture_image_with_thumb(
+        &mut self,
+        png: &[u8],
+        precomputed_thumb: Option<&[u8]>,
+        now: i64,
+        source: Option<&str>,
+        queue_ocr: bool,
+    ) -> Result<i64, StoreError> {
         let (w, h) = png_dimensions(png).unwrap_or((0, 0));
         let id = self.add(Kind::Image, png, Record::for_image(w, h).with_origin(now, source), now, queue_ocr)?;
         // the preview picture is made now, off the scrolling path (a copy that was already stored
         // keeps the one it has)
         if self.thumb(id)?.is_none() {
-            if let Some(thumb) = make_thumb(png) {
+            if let Some(thumb) = precomputed_thumb {
+                self.set_thumb(id, thumb)?;
+            } else if let Some(thumb) = make_thumb(png) {
                 self.set_thumb(id, &thumb)?;
             }
         }

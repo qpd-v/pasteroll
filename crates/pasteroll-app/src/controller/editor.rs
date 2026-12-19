@@ -3159,8 +3159,8 @@ mod tests {
 
     #[test]
     fn a_picture_the_clipboard_path_cannot_decode_is_known_in_advance() {
-        assert!(!exceeds_clipboard_limit((4000, 4000)));
-        assert!(exceeds_clipboard_limit((6000, 6000)), "36 million pixels: the editor allows it, the clipboard path does not");
+        assert!(!exceeds_clipboard_limit((8000, 8000)));
+        assert!(exceeds_clipboard_limit((8600, 8600)), "73.96 million pixels: the editor allows it, the clipboard path does not");
         // the editor saves what it allows, and the clipboard limit is below that
         assert!(core_image::MAX_PIXELS < imgedit::MAX_OUTPUT_PIXELS);
     }

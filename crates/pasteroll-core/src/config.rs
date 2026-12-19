@@ -245,9 +245,9 @@ pub const TEMPLATE: &str = r#"# Pasteroll configuration. Lines starting with # a
 # Whichever limit is reached first removes the oldest clips that are not favorites. Favorites are never removed
 # automatically and do not count toward these limits.
 max_clips = 1000          # 1 .. 1,000,000   (a settings window offers up to 100,000)
-max_total_mb = 500        # 1 MB .. 100,000 MB (a settings window offers up to 10 GB)
+max_total_mb = 1024       # 1 MB .. 100,000 MB (a settings window offers up to 10 GB)
 max_age_days = 90         # 1 .. 36500, or "never"
-max_clip_mb = 16          # 1 .. 64: the largest single clip that is recorded
+max_clip_mb = 64          # 1 .. 64: the largest single clip that is recorded
 max_pins = 200            # 0 .. 10,000
 
 [capture]
@@ -1233,7 +1233,7 @@ mode = 1
     #[test]
     fn describe_lists_the_effective_values() {
         let d = describe(&Config::default());
-        assert!(d.contains("1000") && d.contains("500 MB") && d.contains("90 days"), "{d}");
+        assert!(d.contains("1000") && d.contains("1 GB") && d.contains("90 days"), "{d}");
         let d = describe(&Config { limits: Limits { max_age_days: None, max_bytes: 10 * GB, ..Limits::default() }, ..Config::default() });
         assert!(d.contains("never") && d.contains("10 GB"));
     }

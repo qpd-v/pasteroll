@@ -4,18 +4,18 @@ A clipboard history you can scroll with the mouse wheel. Copy as usual; when you
 clip, press **Ctrl+Shift+middle-click**, scroll through your history right where you are working,
 and paste the whole clip, or select just a part of it and paste only that.
 
-**Status: public beta.** Windows and Linux (X11 and experimental GNOME 46 Wayland) are at
+**Status: public beta.** Windows is at `0.1.0-beta.27`; Linux (X11 and experimental GNOME 46 Wayland) stays on
 `0.1.0-beta.26`. It works and is tested, but it is young. Expect rough edges and
 please [report them](https://github.com/qpd-v/pasteroll/issues).
 
 | | Windows 10 / 11 | Linux (X11) |
 |---|---|---|
-| Download | [Setup EXE](https://pasteroll.com/downloads/pasteroll-0.1.0-beta.26-windows-x64-setup.exe) Â· [Portable ZIP](https://pasteroll.com/downloads/pasteroll-0.1.0-beta.26-windows-x64-portable.zip) | [Static archive](https://pasteroll.com/downloads/pasteroll-0.1.0-beta.26-linux-x86_64.tar.gz) Â· [Debian/Ubuntu .deb](https://pasteroll.com/downloads/pasteroll_0.1.0-beta.26_amd64.deb) |
+| Download | [Setup EXE](https://pasteroll.com/downloads/pasteroll-0.1.0-beta.27-windows-x64-setup.exe) Â· [Portable ZIP](https://pasteroll.com/downloads/pasteroll-0.1.0-beta.27-windows-x64-portable.zip) | [Static archive](https://pasteroll.com/downloads/pasteroll-0.1.0-beta.26-linux-x86_64.tar.gz) Â· [Debian/Ubuntu .deb](https://pasteroll.com/downloads/pasteroll_0.1.0-beta.26_amd64.deb) |
 | Tray icon | yes | StatusNotifier (KDE, GNOME with AppIndicator, Ubuntu) or XEmbed |
 | Wayland | n/a | experimental GNOME 46; separate packages and setup below |
 | macOS | not available | |
 
-[Release notes and testing status](https://github.com/qpd-v/pasteroll/releases/tag/v0.1.0-beta.26) ·
+[Release notes and testing status](https://github.com/qpd-v/pasteroll/releases/tag/v0.1.0-beta.27) ·
 [one SHA256SUMS for all six packages](https://pasteroll.com/downloads/SHA256SUMS)
 
 
@@ -157,13 +157,13 @@ the experimental packages; it does not indicate broader Wayland compatibility.
 
 ### Windows
 
-1. Download `pasteroll-0.1.0-beta.26-windows-x64-setup.exe` and `SHA256SUMS` from the
-   [beta.26 release](https://github.com/qpd-v/pasteroll/releases/tag/v0.1.0-beta.26) and
+1. Download `pasteroll-0.1.0-beta.27-windows-x64-setup.exe` and `SHA256SUMS` from the
+   [beta.27 release](https://github.com/qpd-v/pasteroll/releases/tag/v0.1.0-beta.27) and
    [verify the checksum](#verify-your-download).
 2. Run the setup wizard. **Only for me** is the default and needs no administrator rights;
    **For all users** needs UAC. Start menu is on by default; desktop shortcut and autostart are off.
 
-For portable use, extract `pasteroll-0.1.0-beta.26-windows-x64-portable.zip` and run `pasteroll.exe`.
+For portable use, extract `pasteroll-0.1.0-beta.27-windows-x64-portable.zip` and run `pasteroll.exe`.
 Its included `portable.txt` keeps application data in the adjacent `data` folder.
 
 > **"Windows protected your PC"**: the beta is **not code-signed yet**, so SmartScreen shows
@@ -345,7 +345,7 @@ Each release has a `SHA256SUMS` file.
 
 ```powershell
 # Windows
-Get-FileHash .\pasteroll-0.1.0-beta.26-windows-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\pasteroll-0.1.0-beta.27-windows-x64-setup.exe -Algorithm SHA256
 ```
 ```sh
 # Linux

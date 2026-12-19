@@ -13,8 +13,15 @@ pub struct Rgba {
 pub const THUMB_W: u32 = 720;
 pub const THUMB_H: u32 = 420;
 
-/// Largest image we will decode (pixels). Bounds memory for hostile or accidental giants.
-pub const MAX_PIXELS: u64 = 32 * 1024 * 1024;
+/// Largest image we will decode (pixels). Covers Chromium/Windows' ~67.2M-pixel clipboard ceiling
+/// while still bounding memory against hostile or accidental giants.
+pub const MAX_PIXELS: u64 = 68 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageError {
+    Invalid,
+    TooLarge,
+}
 
 fn u16le(b: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?))
@@ -27,22 +34,27 @@ fn u32le(b: &[u8], at: usize) -> Option<u32> {
 /// data, as in `CF_DIB`). Supports 24- and 32-bit uncompressed images, the common clipboard cases.
 /// Anything else returns `None` and the clip is simply not captured as an image.
 pub fn dib_to_rgba(dib: &[u8]) -> Option<Rgba> {
-    let header = u32le(dib, 0)? as usize;
+    dib_to_rgba_checked(dib).ok()
+}
+
+/// As [`dib_to_rgba`], distinguishing dimensions over [`MAX_PIXELS`] from malformed/unsupported headers.
+pub fn dib_to_rgba_checked(dib: &[u8]) -> Result<Rgba, ImageError> {
+    let header = u32le(dib, 0).ok_or(ImageError::Invalid)? as usize;
     if !matches!(header, 40 | 108 | 124) {
-        return None;
+        return Err(ImageError::Invalid);
     }
-    let width = u32le(dib, 4)? as i32;
-    let height = u32le(dib, 8)? as i32;
-    let planes = u16le(dib, 12)?;
-    let bpp = u16le(dib, 14)?;
-    let compression = u32le(dib, 16)?;
-    let clr_used = u32le(dib, 32)? as usize;
+    let width = u32le(dib, 4).ok_or(ImageError::Invalid)? as i32;
+    let height = u32le(dib, 8).ok_or(ImageError::Invalid)? as i32;
+    let planes = u16le(dib, 12).ok_or(ImageError::Invalid)?;
+    let bpp = u16le(dib, 14).ok_or(ImageError::Invalid)?;
+    let compression = u32le(dib, 16).ok_or(ImageError::Invalid)?;
+    let clr_used = u32le(dib, 32).ok_or(ImageError::Invalid)? as usize;
     if planes != 1 || width <= 0 || height == 0 || !matches!(bpp, 24 | 32) {
-        return None;
+        return Err(ImageError::Invalid);
     }
     let (w, h) = (width as u32, height.unsigned_abs());
     if u64::from(w) * u64::from(h) > MAX_PIXELS {
-        return None;
+        return Err(ImageError::TooLarge);
     }
     let mut offset = header;
     match compression {
@@ -51,21 +63,33 @@ pub fn dib_to_rgba(dib: &[u8]) -> Option<Rgba> {
             // BI_BITFIELDS: only the standard BGRA layout is supported.
             let (r, g, b) = if header == 40 {
                 offset += 12;
-                (u32le(dib, 40)?, u32le(dib, 44)?, u32le(dib, 48)?)
+                (
+                    u32le(dib, 40).ok_or(ImageError::Invalid)?,
+                    u32le(dib, 44).ok_or(ImageError::Invalid)?,
+                    u32le(dib, 48).ok_or(ImageError::Invalid)?,
+                )
             } else {
-                (u32le(dib, 40)?, u32le(dib, 44)?, u32le(dib, 48)?)
+                (
+                    u32le(dib, 40).ok_or(ImageError::Invalid)?,
+                    u32le(dib, 44).ok_or(ImageError::Invalid)?,
+                    u32le(dib, 48).ok_or(ImageError::Invalid)?,
+                )
             };
             if bpp != 32 || (r, g, b) != (0x00FF_0000, 0x0000_FF00, 0x0000_00FF) {
-                return None;
+                return Err(ImageError::Invalid);
             }
         }
-        _ => return None,
+        _ => return Err(ImageError::Invalid),
     }
-    offset = offset.checked_add(clr_used.checked_mul(4)?)?;
+    offset = offset
+        .checked_add(clr_used.checked_mul(4).ok_or(ImageError::Invalid)?)
+        .ok_or(ImageError::Invalid)?;
     let stride = ((w as usize * bpp as usize + 31) / 32) * 4;
-    let need = offset.checked_add(stride.checked_mul(h as usize)?)?;
+    let need = offset
+        .checked_add(stride.checked_mul(h as usize).ok_or(ImageError::Invalid)?)
+        .ok_or(ImageError::Invalid)?;
     if dib.len() < need {
-        return None;
+        return Err(ImageError::Invalid);
     }
     let bottom_up = height > 0;
     let bytes = (bpp / 8) as usize;
@@ -91,7 +115,7 @@ pub fn dib_to_rgba(dib: &[u8]) -> Option<Rgba> {
             px[3] = 255;
         }
     }
-    Some(Rgba { width: w, height: h, pixels: out })
+    Ok(Rgba { width: w, height: h, pixels: out })
 }
 
 /// A 32-bit bottom-up `BITMAPINFOHEADER` DIB (what we put on the clipboard as `CF_DIB`).
@@ -124,29 +148,67 @@ pub fn encode_png_fast(img: &Rgba) -> Option<Vec<u8>> {
     encode_png_with(img, png::Compression::Fast)
 }
 
+/// Builds a fast preview PNG (`THUMB_W x THUMB_H` max) directly from an already-decoded [`Rgba`],
+/// zeroizing the temporary downscaled pixel buffer before returning.
+pub fn thumb_png(img: &Rgba) -> Option<Vec<u8>> {
+    use zeroize::Zeroize;
+    let mut small = downscale(img, THUMB_W, THUMB_H);
+    let out = encode_png_fast(&small);
+    small.pixels.zeroize();
+    out
+}
+
 fn encode_png_with(img: &Rgba, level: png::Compression) -> Option<Vec<u8>> {
+    use zeroize::Zeroize;
+    let opaque = img.pixels.chunks_exact(4).all(|p| p[3] == 255);
     let mut out = Vec::new();
     {
         let mut enc = png::Encoder::new(&mut out, img.width, img.height);
-        enc.set_color(png::ColorType::Rgba);
+        enc.set_color(if opaque { png::ColorType::Rgb } else { png::ColorType::Rgba });
         enc.set_depth(png::BitDepth::Eight);
         enc.set_compression(level);
         let mut w = enc.write_header().ok()?;
-        w.write_image_data(&img.pixels).ok()?;
+        if opaque {
+            let mut rgb = Vec::with_capacity(img.width as usize * img.height as usize * 3);
+            for p in img.pixels.chunks_exact(4) {
+                rgb.extend_from_slice(&[p[0], p[1], p[2]]);
+            }
+            let res = w.write_image_data(&rgb);
+            rgb.zeroize();
+            res.ok()?;
+        } else {
+            w.write_image_data(&img.pixels).ok()?;
+        }
     }
     Some(out)
 }
 
 pub fn decode_png(bytes: &[u8]) -> Option<Rgba> {
+    decode_png_checked(bytes).ok()
+}
+
+/// As [`decode_png`], distinguishing valid PNG headers exceeding [`MAX_PIXELS`] from corrupt bytes.
+pub fn decode_png_checked(bytes: &[u8]) -> Result<Rgba, ImageError> {
+    use zeroize::Zeroize;
     let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let mut reader = dec.read_info().ok()?;
+    let mut reader = dec.read_info().map_err(|_| ImageError::Invalid)?;
     let info = reader.info();
-    if u64::from(info.width) * u64::from(info.height) > MAX_PIXELS {
-        return None;
+    if info.width == 0 || info.height == 0 {
+        return Err(ImageError::Invalid);
     }
-    let mut buf = vec![0u8; reader.output_buffer_size()?];
-    let frame = reader.next_frame(&mut buf).ok()?;
+    if u64::from(info.width) * u64::from(info.height) > MAX_PIXELS {
+        return Err(ImageError::TooLarge);
+    }
+    let buf_len = reader.output_buffer_size().ok_or(ImageError::Invalid)?;
+    let mut buf = vec![0u8; buf_len];
+    let frame = match reader.next_frame(&mut buf) {
+        Ok(f) => f,
+        Err(_) => {
+            buf.zeroize();
+            return Err(ImageError::Invalid);
+        }
+    };
     let (w, h) = (frame.width, frame.height);
     let data = &buf[..frame.buffer_size()];
     let pixels = match frame.color_type {
@@ -156,9 +218,13 @@ pub fn decode_png(bytes: &[u8]) -> Option<Rgba> {
             data.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect()
         }
         png::ColorType::Grayscale => data.iter().flat_map(|&g| [g, g, g, 255]).collect(),
-        png::ColorType::Indexed => return None, // EXPAND converts these; defensive
+        png::ColorType::Indexed => {
+            buf.zeroize();
+            return Err(ImageError::Invalid);
+        }
     };
-    Some(Rgba { width: w, height: h, pixels })
+    buf.zeroize();
+    Ok(Rgba { width: w, height: h, pixels })
 }
 
 /// Box-filter downscale to fit inside `max_w x max_h`, keeping aspect. Never upscales.
@@ -316,6 +382,57 @@ mod tests {
         let s = downscale(&img, 1, 1);
         assert_eq!((s.width, s.height), (1, 1));
         assert_eq!(&s.pixels, &[127, 127, 127, 255]);
+    }
+
+    #[test]
+    fn opaque_images_encode_as_24_bit_rgb_and_translucent_keep_rgba() {
+        let opaque = Rgba {
+            width: 2,
+            height: 1,
+            pixels: vec![12, 34, 56, 255, 78, 90, 123, 255],
+        };
+        let png_rgb = encode_png(&opaque).unwrap();
+        // PNG signature (8) + IHDR len (4) + "IHDR" (4) + width (4) + height (4) + depth (1) + color_type (1)
+        assert_eq!(png_rgb[25], 2, "fully opaque image should use 24-bit RGB color_type=2");
+        assert_eq!(decode_png(&png_rgb).unwrap(), opaque);
+
+        let alpha = Rgba {
+            width: 2,
+            height: 1,
+            pixels: vec![12, 34, 56, 255, 78, 90, 123, 128],
+        };
+        let png_rgba = encode_png(&alpha).unwrap();
+        assert_eq!(png_rgba[25], 6, "translucent image must keep 32-bit RGBA color_type=6");
+        assert_eq!(decode_png(&png_rgba).unwrap(), alpha);
+    }
+
+    #[test]
+    fn oversized_png_and_dib_report_too_large_without_decoding() {
+        let mut d = dib24(1, 1, &[&[[1, 2, 3]]]);
+        d[4..8].copy_from_slice(&10_000i32.to_le_bytes());
+        d[8..12].copy_from_slice(&10_000i32.to_le_bytes()); // 100M px > 68 MiPx
+        assert_eq!(dib_to_rgba_checked(&d), Err(ImageError::TooLarge));
+
+        // Craft a minimal valid PNG header claiming 10000 x 10000 (100M px > 68 MiPx)
+        let small = encode_png(&Rgba { width: 1, height: 1, pixels: vec![0, 0, 0, 255] }).unwrap();
+        let mut ihdr = small[12..29].to_vec(); // "IHDR" + 13 data bytes
+        ihdr[4..8].copy_from_slice(&10_000u32.to_be_bytes());
+        ihdr[8..12].copy_from_slice(&10_000u32.to_be_bytes());
+        // Compute CRC32 for modified IHDR so png::Decoder accepts the header
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in &ihdr {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { 0xEDB8_8320 ^ (crc >> 1) } else { crc >> 1 };
+            }
+        }
+        crc ^= 0xFFFF_FFFF;
+        let mut giant_png = Vec::new();
+        giant_png.extend_from_slice(&small[..12]);
+        giant_png.extend_from_slice(&ihdr);
+        giant_png.extend_from_slice(&crc.to_be_bytes());
+        giant_png.extend_from_slice(&small[33..]);
+        assert_eq!(decode_png_checked(&giant_png), Err(ImageError::TooLarge));
     }
 }
 

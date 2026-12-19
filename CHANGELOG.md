@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-beta.27 (Windows only)
+
+- Captures tall full-page and 4K/HiDPI clipboard screenshots up to 68 megapixels and raises default history limits to 64 MB per clip and 1 GB total (existing `config.toml` files keep their saved settings until changed).
+- Validates and thumbnails copied images in a single decode pass, zeroizes intermediate pixel buffers, and encodes fully opaque DIB screenshots as 24-bit RGB PNGs.
+- Bounds Windows OCR bitmap memory on large multi-column screenshots (16-megapixel OCR downscale cap) and hardens the background OCR worker's COM MTA lifetime against intermittent startup/recognition crashes.
+- Windows-only release; Linux X11 and experimental GNOME 46 packages remain on `0.1.0-beta.26`.
+
 ## 0.1.0-beta.26 (Windows and Linux)
 
 - Multi-paste saves a batch in history with text and image previews. Paste the batch later to send its text and full-resolution images together.
