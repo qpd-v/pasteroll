@@ -1,5 +1,5 @@
 pasteroll-update-latest 1
-version 0.1.0-beta.26
-note Paste a saved batch again with its text and full-resolution images.
-note Use Replay last batch or Edit last batch from the carousel menu.
-note Mixed pastes in Google Antigravity on Windows send each image separately.
+version 0.1.0-beta.27
+note Capture tall full-page and 4K/HiDPI clipboard screenshots up to 68 megapixels.
+note New installs default to 64 MB per clip and 1 GB of clipboard history.
+note Faster single-pass image capture, smaller 24-bit RGB screenshots, and safer Windows OCR memory and COM handling.
