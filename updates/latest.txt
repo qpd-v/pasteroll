@@ -1,5 +1,6 @@
 pasteroll-update-latest 1
-version 0.1.0-beta.27
-note Capture tall full-page and 4K/HiDPI clipboard screenshots up to 68 megapixels.
-note New installs default to 64 MB per clip and 1 GB of clipboard history.
-note Faster single-pass image capture, smaller 24-bit RGB screenshots, and safer Windows OCR memory and COM handling.
+version 0.1.0-beta.28
+note Share chosen clips, Multi-paste selections, or saved Batches with local coding agents via temporary encrypted handoffs (Ctrl+Shift+A).
+note New profiles start with Agent access off and zero shared rolls; upgraded configs pause legacy rolls until reviewed and confirmed.
+note Local credential protection withholds likely API keys, tokens, and passwords from MCP reads without altering your clipboard history.
+note Adds Settings > Agent access, Tray > Search shared items, and brain_list with filters, OCR search, and response limits.
