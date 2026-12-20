@@ -254,9 +254,9 @@ impl JoinPanel {
             return PanelView {
                 title:format!("Paste {} clips",ids.len()),
                 groups:vec![
-                    PanelGroup{label:"Paste as".into(),options:vec!["Auto".into(),"Chat".into(),"Inline".into(),"Files".into(),"Paths".into()],selected:self.selected(0).0},
-                    PanelGroup{label:"Remember".into(),options:vec!["This paste".into(),"For this app".into()],selected:usize::from(self.remember)},
-                    PanelGroup{label:"Order".into(),options:Order::ALL.iter().map(|o|o.label().into()).collect(),selected:self.selected(2).0},
+                    PanelGroup{label:"Paste as".into(),options:vec!["Auto".into(),"Chat".into(),"Inline".into(),"Files".into(),"Paths".into()],selected:self.selected(0).0,toggled:Vec::new()},
+                    PanelGroup{label:"Remember".into(),options:vec!["This paste".into(),"For this app".into()],selected:usize::from(self.remember),toggled:Vec::new()},
+                    PanelGroup{label:"Order".into(),options:Order::ALL.iter().map(|o|o.label().into()).collect(),selected:self.selected(2).0,toggled:Vec::new()},
                 ],
                 preview:match self.batch_mode {
                     BatchMode::Auto => "Choose delivery for the destination and include all selected clips.",
@@ -279,6 +279,7 @@ impl JoinPanel {
             label: label.to_owned(),
             options: names.into_iter().map(str::to_owned).collect(),
             selected: self.selected(group).0,
+            toggled: Vec::new(),
         };
         PanelView {
             title,

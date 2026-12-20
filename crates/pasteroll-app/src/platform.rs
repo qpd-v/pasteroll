@@ -371,4 +371,23 @@ pub trait Platform {
         let _ = (name, extensions);
         Err("Custom filters cannot be saved here.".to_owned())
     }
+
+    // ---------------------------------------------------------------- agent access
+    /// Current `[brain]` settings for evaluating sharing status and defaults.
+    fn brain_settings(&self) -> pasteroll_core::config::BrainSettings {
+        pasteroll_core::config::BrainSettings::default()
+    }
+    /// Explicitly enables Agent access when the user confirms "Enable & Share".
+    /// If `clear_legacy_rolls` is true, clears unconfirmed legacy rolls and sets `consent_version = 2`.
+    fn enable_brain_for_handoff(
+        &mut self,
+        _clear_legacy_rolls: bool,
+    ) -> Result<pasteroll_core::config::BrainSettings, String> {
+        Ok(pasteroll_core::config::BrainSettings {
+            enabled: true,
+            ..pasteroll_core::config::BrainSettings::default()
+        })
+    }
+    /// Called when an active agent handoff is created, replaced, or cleared (e.g. to refresh tray UI).
+    fn agent_handoff_changed(&mut self) {}
 }

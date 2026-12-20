@@ -30,6 +30,7 @@
 
 
 mod about;
+mod agent_settings;
 mod app;
 mod clipboard;
 mod dialogs;
@@ -54,6 +55,7 @@ mod selftest;
 mod settings;
 mod settingsui;
 mod setup;
+mod shared_search;
 mod sigcheck;
 #[cfg(test)]
 mod testsupport;
@@ -115,7 +117,7 @@ fn value(args: &[String], name: &str) -> Option<String> {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: pasteroll     run | status | brain [status|on|off|add ROLL|remove ROLL] | mcp | mcp-config | \
+        "usage: pasteroll     run | status | brain [status|on|off|confirm|clear-rolls|clear-handoff|add ROLL|remove ROLL] | mcp | mcp-config | mcp-schema | \
          config [show|path|init|set KEY VALUE] | exclude EXE | clear --yes [--keep-pinned] | repair --yes | \
          key-export --out FILE | key-import --in FILE | rotate-key | reset-history --yes | seed | probe | \
          clipboard-selftest | stop | install | uninstall [--remove-data --yes] | autostart [on|off] | \
@@ -665,6 +667,7 @@ fn main() {
         "brain" => brain_cmd(&db, &args),
         "mcp" => mcp::run(&db),
         "mcp-config" => mcp_config(&db),
+        "mcp-schema" => mcp::print_schema(),
         "config" => config_cmd(&db, &args),
         "exclude" => exclude(&db, &args),
         "clear" => clear(&db, &args),

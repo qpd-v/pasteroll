@@ -47,13 +47,16 @@ pub(super) enum MenuEntry {
     Copy,
     SaveAs,
     ClearChoice,
+    ShareWithAgent,
+    ClearShared,
     MoveToRoll,
 }
 
 impl MenuEntry {
     /// The lines, in order: "Save as..." only for a single clip, "Clear selection" only while
-    /// something is chosen.
-    pub(super) fn all(has_picks: bool, clips: usize, retry: bool, replay: bool) -> Vec<MenuEntry> {
+    /// something is chosen. "Share with agent..." is always available (and "Clear shared items"
+    /// appears while a handoff is active), leaving "Move to roll >" at the bottom.
+    pub(super) fn all(has_picks: bool, clips: usize, retry: bool, replay: bool, has_handoff: bool) -> Vec<MenuEntry> {
         let mut v = vec![MenuEntry::Copy];
         if retry { v.push(MenuEntry::RetryAttachments); }
         if replay { v.extend([MenuEntry::ReplayBatch, MenuEntry::EditBatch]); }
@@ -63,6 +66,10 @@ impl MenuEntry {
         if has_picks {
             v.push(MenuEntry::ClearChoice);
         }
+        v.push(MenuEntry::ShareWithAgent);
+        if has_handoff {
+            v.push(MenuEntry::ClearShared);
+        }
         v.push(MenuEntry::MoveToRoll);
         v
     }
@@ -71,7 +78,7 @@ impl MenuEntry {
 impl Menu {
     /// `clips` is how many clips the menu acts on, `has_picks` whether any are chosen, `move_items`
     /// the lines of the "Move to roll" menu.
-    pub(super) fn view(self, clips: usize, has_picks: bool, move_items: &[String], retry: bool, replay: bool) -> MenuView {
+    pub(super) fn view(self, clips: usize, has_picks: bool, move_items: &[String], retry: bool, replay: bool, has_handoff: bool) -> MenuView {
         if let MenuKind::Pin(_) = self.kind {
             let (items, dots) = super::pins::menu_entries();
             return MenuView { items, at: self.at, hover: self.hover, dots };
@@ -79,7 +86,7 @@ impl Menu {
         if self.kind == MenuKind::MoveTo {
             return MenuView { items: move_items.to_vec(), at: self.at, hover: self.hover, dots: Vec::new() };
         }
-        let items = MenuEntry::all(has_picks, clips, retry, replay)
+        let items = MenuEntry::all(has_picks, clips, retry, replay, has_handoff)
             .into_iter()
             .map(|e| match e {
                 MenuEntry::Copy if clips > 1 => format!("Copy {clips} clips"),
@@ -89,6 +96,9 @@ impl Menu {
                 MenuEntry::RetryAttachments => "Retry attachments only".to_owned(),
                 MenuEntry::SaveAs => "Save as...".to_owned(),
                 MenuEntry::ClearChoice => "Clear selection".to_owned(),
+                MenuEntry::ShareWithAgent if clips > 1 => format!("Share {clips} clips with agent..."),
+                MenuEntry::ShareWithAgent => "Share with agent...".to_owned(),
+                MenuEntry::ClearShared => "Clear shared items".to_owned(),
                 MenuEntry::MoveToRoll => "Move to roll >".to_owned(),
             })
             .collect();
@@ -263,7 +273,7 @@ impl Controller {
                         return true;
                     }
                     if let (Hit::MenuItem(i), Some(MenuKind::Picks)) = (hit, kind) {
-                        match MenuEntry::all(has_picks, ids.len(), self.attachment_retry.is_some(), self.last_batch.is_some()).get(i) {
+                        match MenuEntry::all(has_picks, ids.len(), self.attachment_retry.is_some(), self.last_batch.is_some(), self.has_handoff).get(i) {
                             Some(MenuEntry::RetryAttachments) => self.retry_attachments(p),
                             Some(MenuEntry::ReplayBatch) => self.open_last_batch(p, true),
                             Some(MenuEntry::EditBatch) => self.open_last_batch(p, false),
@@ -276,6 +286,8 @@ impl Controller {
                             Some(MenuEntry::ClearChoice) => {
                                 self.clear_picks();
                             }
+                            Some(MenuEntry::ShareWithAgent) => self.open_share_panel(p, ids, now),
+                            Some(MenuEntry::ClearShared) => self.clear_active_handoff(p, now),
                             Some(MenuEntry::MoveToRoll) => self.open_menu(at, MenuKind::MoveTo, target),
                             None => {}
                         }

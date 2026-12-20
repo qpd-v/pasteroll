@@ -69,6 +69,22 @@ pub fn combo_of(vk: u8, mods: u8) -> Result<Option<Combo>, String> {
     Combo::parse(&combo.text()).map(Some)
 }
 
+/// Converts a `Combo` into `(modifiers, vk)` suitable for Win32 `RegisterHotKey` (includes `MOD_NOREPEAT`).
+pub fn register_hotkey_parts(combo: &Combo) -> (windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MODIFIERS, u32) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    let mut mods = MOD_NOREPEAT;
+    if combo.ctrl {
+        mods |= MOD_CONTROL;
+    }
+    if combo.alt {
+        mods |= MOD_ALT;
+    }
+    if combo.shift {
+        mods |= MOD_SHIFT;
+    }
+    (mods, u32::from(vk_of(combo.key)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

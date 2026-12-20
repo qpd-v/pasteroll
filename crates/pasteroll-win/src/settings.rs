@@ -41,6 +41,7 @@ const ID_IMG_EDIT: i32 = 135;
 const ID_IMG_BROWSE: i32 = 136;
 const ID_IMG_RESET: i32 = 137;
 const ID_CLEAR_HISTORY: i32 = 138;
+const ID_AGENT_ACCESS: i32 = 139;
 const ID_EX_LIST: i32 = 130;
 const ID_EX_EDIT: i32 = 131;
 const ID_EX_ADD: i32 = 132;
@@ -712,15 +713,16 @@ fn create(db: PathBuf, cfg: Config) -> windows::core::Result<()> {
         list_fill(rl_list, &roll_names(&roll_rows));
 
         // ---------------------------------------------------------------- bottom bar
-        // Clear history sits apart from the cards, at the left of the bottom bar
+        // Clear history & Agent access sit apart from the cards, at the left of the bottom bar
         button("Clear history...", BS_PUSHBUTTON as u32, MARGIN, 522, 128, 32, ID_CLEAR_HISTORY);
+        button("Agent access...", BS_PUSHBUTTON as u32, MARGIN + 136, 522, 128, 32, ID_AGENT_ACCESS);
         let image_ocr = button("Image OCR", BS_AUTOCHECKBOX as u32, MARGIN, 564, 102, 28, ID_OCR);
         SendMessageW(image_ocr, BM_SETCHECK, Some(WPARAM(usize::from(cfg.image_ocr))), Some(LPARAM(0)));
         button("Scan existing images", BS_PUSHBUTTON as u32, 124, 564, 150, 28, ID_OCR_SCAN);
         button("Cancel scan", BS_PUSHBUTTON as u32, 282, 564, 105, 28, ID_OCR_CANCEL);
         button("Clear recognized text", BS_PUSHBUTTON as u32, 395, 564, 150, 28, ID_OCR_CLEAR);
         label("", 553, 564, 494, 28, ID_OCR_PROGRESS, SS_CENTERIMAGE_);
-        let status_h = label("", MARGIN + 138, 520, 350, 36, ID_STATUS, SS_CENTERIMAGE_);
+        let status_h = label("", MARGIN + 274, 520, 480, 36, ID_STATUS, SS_CENTERIMAGE_);
         button("Cancel", BS_PUSHBUTTON as u32, WIN_W - MARGIN - 8 - 176, 522, 84, 32, ID_CANCEL);
         button("Save", BS_DEFPUSHBUTTON as u32, WIN_W - MARGIN - 84, 522, 84, 32, ID_SAVE);
 
@@ -1359,6 +1361,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                     ID_CANCEL => close(),
                     ID_CHECK_NOW => check_now(),
                     ID_CLEAR_HISTORY => clear_history(hwnd),
+                    ID_AGENT_ACCESS => crate::agent_settings::open(),
                     ID_OCR => {
                         let control = HWND(lparam.0 as *mut _);
                         let enabled = SendMessageW(control, BM_GETCHECK, None, None).0 != 0;

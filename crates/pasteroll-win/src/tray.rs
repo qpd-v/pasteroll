@@ -1,7 +1,7 @@
 //! The notification-area icon and its menu: pause or resume recording, the Complete / No Bloat
 //! mode, settings, the data folder and quit. The icon is drawn in code, so there is no resource file to ship.
 
-use crate::{about, app, installui, settings, update, updatewin};
+use crate::{about, agent_settings, app, installui, settings, update, updatewin};
 use pasteroll_core::config::UiMode;
 use pasteroll_core::update::Version;
 use std::cell::UnsafeCell;
@@ -25,6 +25,9 @@ const ID_NO_BLOAT: usize = 7;
 const ID_CHECK_UPDATE: usize = 8;
 const ID_OPEN_UPDATE: usize = 9;
 const ID_INSTALL_UPDATE: usize = 10;
+const ID_SEARCH_SHARED: usize = 11;
+const ID_AGENT_ACCESS: usize = 12;
+const ID_CLEAR_SHARED: usize = 13;
 /// The shell's message for a click on a notification balloon.
 const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
 const ICON_ID: u32 = 1;
@@ -92,9 +95,12 @@ fn make_icon(paused: bool) -> Result<HICON> {
     }
 }
 
-fn tip(paused: bool) -> [u16; 128] {
+fn tip(paused: bool, shared: Option<&str>) -> [u16; 128] {
     let state = if paused { "Recording paused" } else { "Recording" };
-    let text = format!("Pasteroll {} - {state}", env!("CARGO_PKG_VERSION"));
+    let text = match shared.filter(|s| !s.is_empty()) {
+        Some(s) => format!("Pasteroll {} - {state} | {s}", env!("CARGO_PKG_VERSION")),
+        None => format!("Pasteroll {} - {state}", env!("CARGO_PKG_VERSION")),
+    };
     let mut out = [0u16; 128];
     for (i, u) in text.encode_utf16().take(127).enumerate() {
         out[i] = u;
@@ -102,7 +108,7 @@ fn tip(paused: bool) -> [u16; 128] {
     out
 }
 
-fn data(hwnd: HWND, icon: HICON, paused: bool) -> NOTIFYICONDATAW {
+fn data(hwnd: HWND, icon: HICON, paused: bool, shared: Option<&str>) -> NOTIFYICONDATAW {
     NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
@@ -110,7 +116,7 @@ fn data(hwnd: HWND, icon: HICON, paused: bool) -> NOTIFYICONDATAW {
         uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
         uCallbackMessage: WM_TRAY,
         hIcon: icon,
-        szTip: tip(paused),
+        szTip: tip(paused, shared),
         ..Default::default()
     }
 }
@@ -146,7 +152,7 @@ impl Tray {
             let icon_paused = make_icon(true)?;
             let clicks = Box::new(UnsafeCell::new(ClickState::default()));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, clicks.get() as isize);
-            let nid = data(hwnd, if paused { icon_paused } else { icon }, paused);
+            let nid = data(hwnd, if paused { icon_paused } else { icon }, paused, None);
             if !Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
                 let _ = DestroyWindow(hwnd);
                 let _ = DestroyIcon(icon);
@@ -162,10 +168,10 @@ impl Tray {
         self.hwnd
     }
 
-    /// Refreshes the tooltip after recording was paused or resumed.
-    pub fn update(&self, paused: bool) {
+    /// Refreshes the tooltip after recording was paused/resumed or handoff state changed.
+    pub fn update(&self, paused: bool, shared: Option<&str>) {
         unsafe {
-            let nid = data(self.hwnd, if paused { self.icon_paused } else { self.icon }, paused);
+            let nid = data(self.hwnd, if paused { self.icon_paused } else { self.icon }, paused, shared);
             let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
         }
     }
@@ -175,7 +181,7 @@ impl Drop for Tray {
     fn drop(&mut self) {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), CLICK_TIMER);
-            let nid = data(self.hwnd, self.icon, false);
+            let nid = data(self.hwnd, self.icon, false, None);
             let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
             let _ = DestroyWindow(self.hwnd);
             let _ = DestroyIcon(self.icon);
@@ -272,7 +278,7 @@ unsafe fn show_update_results(hwnd: HWND) {
 
 /// The right-click menu for the current recording state and mode. The caller destroys it.
 /// `newer` is a newer version that a check has found, offered at the top.
-unsafe fn build_menu(paused: bool, mode: UiMode, newer: Option<&Version>, installable: bool) -> Option<HMENU> {
+unsafe fn build_menu(paused: bool, mode: UiMode, newer: Option<&Version>, installable: bool, has_shared: bool) -> Option<HMENU> {
     unsafe {
         let menu = CreatePopupMenu().ok()?;
         if let Some(v) = newer {
@@ -287,6 +293,9 @@ unsafe fn build_menu(paused: bool, mode: UiMode, newer: Option<&Version>, instal
         let pause = wide(if paused { "Resume recording" } else { "Pause recording" });
         let complete = wide(UiMode::Complete.label());
         let no_bloat = wide(UiMode::NoBloat.label());
+        let search_shared = wide("Search shared items...");
+        let clear_shared = wide("Clear shared items");
+        let agent_t = wide("Agent access...");
         let settings_t = wide("Settings...");
         let folder = wide("Open data folder");
         let about_t = wide("About Pasteroll...");
@@ -298,6 +307,12 @@ unsafe fn build_menu(paused: bool, mode: UiMode, newer: Option<&Version>, instal
         let _ = AppendMenuW(menu, MF_STRING, ID_NO_BLOAT, PCWSTR(no_bloat.as_ptr()));
         let current = if mode == UiMode::NoBloat { ID_NO_BLOAT } else { ID_COMPLETE };
         let _ = CheckMenuRadioItem(menu, ID_COMPLETE as u32, ID_NO_BLOAT as u32, current as u32, MF_BYCOMMAND.0);
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, ID_SEARCH_SHARED, PCWSTR(search_shared.as_ptr()));
+        if has_shared {
+            let _ = AppendMenuW(menu, MF_STRING, ID_CLEAR_SHARED, PCWSTR(clear_shared.as_ptr()));
+        }
+        let _ = AppendMenuW(menu, MF_STRING, ID_AGENT_ACCESS, PCWSTR(agent_t.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, PCWSTR(settings_t.as_ptr()));
         let _ = AppendMenuW(menu, MF_STRING, ID_FOLDER, PCWSTR(folder.as_ptr()));
@@ -311,8 +326,10 @@ unsafe fn build_menu(paused: bool, mode: UiMode, newer: Option<&Version>, instal
 
 unsafe fn show_menu(hwnd: HWND) {
     unsafe {
+        let prev_fg = crate::shared_search::capture_previous_foreground();
         let newer = update::newer();
-        let Some(menu) = build_menu(app::is_paused(), app::ui_mode(), newer.as_ref(), installui::installable()) else { return };
+        let has_shared = app::has_active_handoff();
+        let Some(menu) = build_menu(app::is_paused(), app::ui_mode(), newer.as_ref(), installui::installable(), has_shared) else { return };
         let mut at = POINT::default();
         let _ = GetCursorPos(&mut at);
         // the menu only closes when clicking elsewhere if its owner is the foreground window
@@ -324,6 +341,9 @@ unsafe fn show_menu(hwnd: HWND) {
             ID_PAUSE => app::toggle_pause(),
             ID_COMPLETE => app::set_ui_mode(UiMode::Complete),
             ID_NO_BLOAT => app::set_ui_mode(UiMode::NoBloat),
+            ID_SEARCH_SHARED => app::open_shared_search(prev_fg),
+            ID_CLEAR_SHARED => app::clear_shared_handoff(),
+            ID_AGENT_ACCESS => agent_settings::open(),
             ID_SETTINGS => settings::open(),
             ID_FOLDER => app::open_data_folder(),
             ID_ABOUT => about::show(Some(hwnd)),
@@ -414,9 +434,9 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
 
 impl Tray {
     /// Puts the icon back (Explorer was restarted).
-    pub fn readd(&self, paused: bool) {
+    pub fn readd(&self, paused: bool, shared: Option<&str>) {
         unsafe {
-            let nid = data(self.hwnd, if paused { self.icon_paused } else { self.icon }, paused);
+            let nid = data(self.hwnd, if paused { self.icon_paused } else { self.icon }, paused, shared);
             let _ = Shell_NotifyIconW(NIM_ADD, &nid);
         }
     }
@@ -499,20 +519,40 @@ mod tests {
     fn the_menu_offers_both_modes_with_the_current_one_marked() {
         unsafe {
             for (mode, on, off) in [(UiMode::Complete, ID_COMPLETE, ID_NO_BLOAT), (UiMode::NoBloat, ID_NO_BLOAT, ID_COMPLETE)] {
-                let menu = build_menu(false, mode, None, false).expect("menu");
+                let menu = build_menu(false, mode, None, false, false).expect("menu");
                 let checked = |id: usize| GetMenuState(menu, id as u32, MF_BYCOMMAND) & MF_CHECKED.0 != 0;
                 assert!(checked(on), "{mode:?} is marked");
                 assert!(!checked(off), "the other mode is not");
-                // the order the person sees: recording, the two modes, the rest, quit last
+                // the order the person sees: recording, the two modes, agent/shared, the rest, quit last
                 let ids: Vec<u32> = (0..GetMenuItemCount(Some(menu)) as u32).map(|i| GetMenuItemID(menu, i as i32)).collect();
                 const SEPARATOR: u32 = 0; // what GetMenuItemID reports for a separator
                 let item = |id: usize| id as u32;
                 assert_eq!(
                     ids,
-                    [item(ID_PAUSE), SEPARATOR, item(ID_COMPLETE), item(ID_NO_BLOAT), SEPARATOR, item(ID_SETTINGS), item(ID_FOLDER), item(ID_ABOUT), item(ID_CHECK_UPDATE), SEPARATOR, item(ID_QUIT)]
+                    [
+                        item(ID_PAUSE),
+                        SEPARATOR,
+                        item(ID_COMPLETE),
+                        item(ID_NO_BLOAT),
+                        SEPARATOR,
+                        item(ID_SEARCH_SHARED),
+                        item(ID_AGENT_ACCESS),
+                        SEPARATOR,
+                        item(ID_SETTINGS),
+                        item(ID_FOLDER),
+                        item(ID_ABOUT),
+                        item(ID_CHECK_UPDATE),
+                        SEPARATOR,
+                        item(ID_QUIT)
+                    ]
                 );
                 let _ = DestroyMenu(menu);
             }
+            // When a temporary handoff is active, Clear shared items appears in the menu.
+            let menu = build_menu(false, UiMode::Complete, None, false, true).expect("menu");
+            let ids: Vec<u32> = (0..GetMenuItemCount(Some(menu)) as u32).map(|i| GetMenuItemID(menu, i as i32)).collect();
+            assert!(ids.contains(&(ID_CLEAR_SHARED as u32)));
+            let _ = DestroyMenu(menu);
         }
     }
 
@@ -520,7 +560,7 @@ mod tests {
     fn a_found_update_is_offered_first_and_only_then() {
         unsafe {
             let first = |newer: Option<&Version>| {
-                let menu = build_menu(false, UiMode::Complete, newer, false).expect("menu");
+                let menu = build_menu(false, UiMode::Complete, newer, false, false).expect("menu");
                 let n = GetMenuItemCount(Some(menu)) as u32;
                 let ids: Vec<u32> = (0..n).map(|i| GetMenuItemID(menu, i as i32)).collect();
                 let _ = DestroyMenu(menu);
@@ -535,7 +575,7 @@ mod tests {
             assert_eq!(&with[2..], &plain[..], "the rest of the menu is unchanged");
             assert!(plain.contains(&(ID_CHECK_UPDATE as u32)), "a check by hand is always there");
             // a copy that can install the update gets its own entry, right after the news
-            let menu = build_menu(false, UiMode::Complete, Some(&found), true).expect("menu");
+            let menu = build_menu(false, UiMode::Complete, Some(&found), true, false).expect("menu");
             let n = GetMenuItemCount(Some(menu)) as u32;
             let ids: Vec<u32> = (0..n).map(|i| GetMenuItemID(menu, i as i32)).collect();
             let _ = DestroyMenu(menu);
@@ -547,12 +587,16 @@ mod tests {
     #[test]
     fn tooltip_identifies_version_and_recording_state_with_a_terminator() {
         for paused in [false, true] {
-            let tip = tip(paused);
+            let tip = tip(paused, None);
             let end = tip.iter().position(|c| *c == 0).unwrap();
             let text = String::from_utf16(&tip[..end]).unwrap();
             assert!(text.contains(env!("CARGO_PKG_VERSION")));
             assert!(text.ends_with(if paused { "Recording paused" } else { "Recording" }));
             assert!(tip[end..].iter().all(|c| *c == 0));
         }
+        let shared = tip(false, Some("Shared: 2 · 29m"));
+        let end = shared.iter().position(|c| *c == 0).unwrap();
+        let text = String::from_utf16(&shared[..end]).unwrap();
+        assert!(text.contains("Shared: 2 · 29m"), "{text}");
     }
 }

@@ -130,23 +130,45 @@ impl Default for RollSettings {
     }
 }
 
-/// The rolls a coding agent may read through the MCP server (`pasteroll mcp`). It is read-only:
-/// the server has no tool that writes, copies or deletes anything.
+/// Consent version for `[brain]`. Version 2 requires explicit sharing (an empty default roll
+/// allowlist and opt-in temporary handoffs or explicitly confirmed legacy rolls). Unversioned
+/// configs (`consent_version < 2`) from earlier betas pause access until confirmed.
+pub const BRAIN_CONSENT_VERSION: u32 = 2;
+
+/// Local agent access settings for the read-only MCP server (`pasteroll mcp`).
+/// The server has no tool that writes, copies, pastes or deletes anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrainSettings {
-    /// The MCP server answers at all. Off until the person turns it on.
+    /// Master switch. Off until the person turns it on; enabling alone grants zero clips.
     pub enabled: bool,
-    /// Roll names: "main", "left", "right", "most used", "images", or a custom roll's name.
+    /// Versioned consent level. `BRAIN_CONSENT_VERSION` (2) is confirmed; `< 2` with prior
+    /// enabled/rolls settings pauses access until reviewed and explicitly confirmed.
+    pub consent_version: u32,
+    /// Legacy compatibility roll allowlist: empty by default.
     pub rolls: Vec<String>,
     /// Most clips one call may return (the server also caps each call's own `limit`).
     pub max_clips: usize,
-    /// Pictures may be returned as MCP image content. Off by default: they are the easiest way to
-    /// leak something a person did not mean to share.
+    /// Recognized text from local image OCR may be returned when permitted. Off by default.
+    pub include_ocr: bool,
+    /// Pictures may be returned as MCP image content when permitted. Off by default: they are the
+    /// easiest way to leak something a person did not mean to share.
     pub include_images: bool,
+    /// Full file paths may be returned (otherwise file names only). Off by default.
+    pub include_paths: bool,
+    /// Source application name may be returned as metadata. Off by default.
+    pub include_source_app: bool,
     /// Longest text of one clip, in characters (the rest is cut and marked).
     pub max_clip_chars: usize,
     /// Largest picture the server returns, in kilobytes.
     pub max_image_kb: usize,
+    /// Total text character budget across one MCP tool response.
+    pub max_response_chars: usize,
+    /// Default expiry in minutes for a temporary handoff.
+    pub handoff_minutes: u32,
+    /// Local credential/secret protection. Withholds suspicious content by default before matching.
+    pub redact_secrets: bool,
+    /// Optional Windows hotkey for the accessible shared-items search window.
+    pub search_window_key: Option<crate::bindings::Combo>,
 }
 
 /// The range `max_clips` may take.
@@ -158,16 +180,39 @@ pub const BRAIN_CHARS_MAX: usize = 1_000_000;
 /// The range `max_image_kb` may take.
 pub const BRAIN_IMAGE_KB_MIN: usize = 64;
 pub const BRAIN_IMAGE_KB_MAX: usize = 16_384;
+/// The range `max_response_chars` may take.
+pub const BRAIN_RESPONSE_CHARS_MIN: usize = 2_000;
+pub const BRAIN_RESPONSE_CHARS_MAX: usize = 2_000_000;
+/// The range `handoff_minutes` may take.
+pub const BRAIN_HANDOFF_MINUTES_MIN: u32 = 1;
+pub const BRAIN_HANDOFF_MINUTES_MAX: u32 = 1_440;
+
+impl BrainSettings {
+    /// True when an upgraded config has an unversioned `[brain]` table whose old choices cannot be
+    /// distinguished from earlier defaults (which preselected Main). Access must pause until the
+    /// person reviews and explicitly confirms or clears legacy rolls.
+    pub fn legacy_consent_pending(&self) -> bool {
+        self.consent_version < BRAIN_CONSENT_VERSION && (self.enabled || !self.rolls.is_empty())
+    }
+}
 
 impl Default for BrainSettings {
     fn default() -> Self {
         BrainSettings {
             enabled: false,
-            rolls: vec!["main".to_owned()],
+            consent_version: BRAIN_CONSENT_VERSION,
+            rolls: Vec::new(),
             max_clips: 20,
+            include_ocr: false,
             include_images: false,
+            include_paths: false,
+            include_source_app: false,
             max_clip_chars: 20_000,
             max_image_kb: 1_024,
+            max_response_chars: 60_000,
+            handoff_minutes: 30,
+            redact_secrets: true,
+            search_window_key: None,
         }
     }
 }
@@ -299,15 +344,24 @@ tilt_left = "roll-left"
 tilt_right = "roll-right"
 
 [brain]
-# A local, read-only MCP server (`pasteroll mcp`) that Claude Code, Codex and OpenCode can use.
-# It only sees the rolls named here: "main", "left", "right", "most used", "images", or a custom
-# roll's name. Off until you turn it on. Images off: they are the easiest way to share too much.
+# Local, read-only MCP server (`pasteroll mcp`) for coding agents.
+# Off by default with nothing shared. Enabling alone grants zero clips.
+# Share selected clips temporarily from Pasteroll ("Share with agent...") or manage settings in
+# Settings -> Agent access. Legacy roll sharing is opt-in only (empty by default).
+consent_version = 2
 enabled = false
-rolls = ["main"]
-max_clips = 20
+rolls = []
+include_ocr = false
 include_images = false
+include_paths = false
+include_source_app = false
+max_clips = 20
 max_clip_chars = 20000
 max_image_kb = 1024
+max_response_chars = 60000
+handoff_minutes = 30
+redact_secrets = true
+search_window_key = ""
 
 [updates]
 # Pasteroll never uses the internet unless you allow it here. true: once a day it asks GitHub
@@ -573,15 +627,42 @@ pub fn parse(text: &str) -> Result<Config, Vec<String>> {
                     problems.push("[brain] must be a table".into());
                     continue;
                 };
+                let mut has_consent_version = false;
                 for (k, v) in t.iter() {
                     match k {
                         "enabled" => match v.as_bool() {
                             Some(b) => cfg.brain.enabled = b,
                             None => problems.push("enabled must be true or false".into()),
                         },
+                        "consent_version" => match int(v, k) {
+                            Ok(n) if (1..=u64::from(BRAIN_CONSENT_VERSION)).contains(&n) => {
+                                cfg.brain.consent_version = n as u32;
+                                has_consent_version = true;
+                            }
+                            Ok(_) => problems.push(format!(
+                                "consent_version must be 1 .. {BRAIN_CONSENT_VERSION}"
+                            )),
+                            Err(e) => problems.push(e),
+                        },
+                        "include_ocr" => match v.as_bool() {
+                            Some(b) => cfg.brain.include_ocr = b,
+                            None => problems.push("include_ocr must be true or false".into()),
+                        },
                         "include_images" => match v.as_bool() {
                             Some(b) => cfg.brain.include_images = b,
                             None => problems.push("include_images must be true or false".into()),
+                        },
+                        "include_paths" => match v.as_bool() {
+                            Some(b) => cfg.brain.include_paths = b,
+                            None => problems.push("include_paths must be true or false".into()),
+                        },
+                        "include_source_app" => match v.as_bool() {
+                            Some(b) => cfg.brain.include_source_app = b,
+                            None => problems.push("include_source_app must be true or false".into()),
+                        },
+                        "redact_secrets" => match v.as_bool() {
+                            Some(b) => cfg.brain.redact_secrets = b,
+                            None => problems.push("redact_secrets must be true or false".into()),
                         },
                         "rolls" => match strings(v, "rolls") {
                             Ok(names) => {
@@ -619,8 +700,46 @@ pub fn parse(text: &str) -> Result<Config, Vec<String>> {
                             Ok(_) => problems.push(format!("max_image_kb must be {BRAIN_IMAGE_KB_MIN} .. {BRAIN_IMAGE_KB_MAX}")),
                             Err(e) => problems.push(e),
                         },
+                        "max_response_chars" => match int(v, k) {
+                            Ok(n)
+                                if (BRAIN_RESPONSE_CHARS_MIN as u64..=BRAIN_RESPONSE_CHARS_MAX as u64)
+                                    .contains(&n) =>
+                            {
+                                cfg.brain.max_response_chars = n as usize
+                            }
+                            Ok(_) => problems.push(format!(
+                                "max_response_chars must be {BRAIN_RESPONSE_CHARS_MIN} .. {BRAIN_RESPONSE_CHARS_MAX}"
+                            )),
+                            Err(e) => problems.push(e),
+                        },
+                        "handoff_minutes" => match int(v, k) {
+                            Ok(n)
+                                if (u64::from(BRAIN_HANDOFF_MINUTES_MIN)
+                                    ..=u64::from(BRAIN_HANDOFF_MINUTES_MAX))
+                                    .contains(&n) =>
+                            {
+                                cfg.brain.handoff_minutes = n as u32
+                            }
+                            Ok(_) => problems.push(format!(
+                                "handoff_minutes must be {BRAIN_HANDOFF_MINUTES_MIN} .. {BRAIN_HANDOFF_MINUTES_MAX}"
+                            )),
+                            Err(e) => problems.push(e),
+                        },
+                        "search_window_key" => match v.as_str().map(crate::bindings::parse_optional) {
+                            Some(Ok(c)) => cfg.brain.search_window_key = c,
+                            Some(Err(e)) => problems.push(format!("search_window_key: {e}")),
+                            None => problems.push(
+                                "search_window_key must be text such as \"ctrl+alt+p\", or \"\"".into(),
+                            ),
+                        },
                         other => problems.push(format!("unknown setting [brain] {other}")),
                     }
+                }
+                if !has_consent_version {
+                    // An older config with a [brain] table and no consent_version may carry the
+                    // legacy Main default: mark unversioned (0) so legacy_consent_pending() pauses
+                    // access until the person confirms or clears it.
+                    cfg.brain.consent_version = 0;
                 }
             }
             "updates" => {
@@ -769,9 +888,20 @@ fn set_brain_value(text: &str, key: &str, val: &str) -> Result<String, Vec<Strin
         "false" | "no" | "off" => Ok(false),
         _ => Err(vec![format!("{key} must be true or false (got {val:?})")]),
     };
+    if key == "enabled" {
+        return set_brain_enabled(text, flag(key)?);
+    }
     let (item, key) = match key {
-        "enabled" => (value(flag(key)?), key),
-        "include_images" => (value(flag(key)?), key),
+        "consent_version" => {
+            let n: i64 = val
+                .trim()
+                .parse()
+                .map_err(|_| vec![format!("consent_version must be a whole number (got {val:?})")])?;
+            (value(n), key)
+        }
+        "include_ocr" | "include_images" | "include_paths" | "include_source_app" | "redact_secrets" => {
+            (value(flag(key)?), key)
+        }
         "max_clips" => {
             let n: i64 = val
                 .trim()
@@ -795,15 +925,144 @@ fn set_brain_value(text: &str, key: &str, val: &str) -> Result<String, Vec<Strin
                 .map_err(|_| vec![format!("max_image_kb must be a whole number (got {val:?})")])?;
             (value(n), key)
         }
+        "max_response_chars" => {
+            let n: i64 = val
+                .trim()
+                .replace(',', "")
+                .parse()
+                .map_err(|_| vec![format!("max_response_chars must be a whole number (got {val:?})")])?;
+            (value(n), key)
+        }
+        "handoff_minutes" => {
+            let n: i64 = val
+                .trim()
+                .parse()
+                .map_err(|_| vec![format!("handoff_minutes must be a whole number (got {val:?})")])?;
+            (value(n), key)
+        }
+        "search_window_key" => match crate::bindings::parse_optional(val) {
+            Ok(c) => (value(c.map(|c| c.text()).unwrap_or_default()), key),
+            Err(e) => return Err(vec![format!("search_window_key: {e}")]),
+        },
         "rolls" => (value(roll_array(val.split(',').map(str::trim))), key),
         other => return Err(vec![format!("unknown setting brain.{other}")]),
     };
     write_item(text, "brain", key, item)
 }
 
+/// Safely toggles `[brain] enabled` without silently confirming an unversioned legacy allowlist.
+/// On a fresh profile (no legacy pending consent), writes `consent_version = 2` and keeps `rolls = []`.
+/// On an upgraded legacy profile with unconfirmed choices, preserves its unversioned state so
+/// MCP stays paused until the user explicitly confirms or clears legacy rolls.
+pub fn set_brain_enabled(text: &str, enabled: bool) -> Result<String, Vec<String>> {
+    let existing = if text.trim().is_empty() { Config::default() } else { parse(text)? };
+    let mut doc: DocumentMut = if text.trim().is_empty() {
+        TEMPLATE.parse().expect("template is valid")
+    } else {
+        text.parse().map_err(|e| vec![format!("config.toml is not valid TOML: {e}")])?
+    };
+    if doc.get("brain").is_none() {
+        doc["brain"] = Item::Table(Table::new());
+    }
+    let legacy_pending = existing.brain.legacy_consent_pending();
+    doc["brain"]["enabled"] = value(enabled);
+    if !legacy_pending && enabled {
+        doc["brain"]["consent_version"] = value(i64::from(BRAIN_CONSENT_VERSION));
+        if doc["brain"].get("rolls").is_none() {
+            doc["brain"]["rolls"] = value(Array::new());
+        }
+    }
+    let out = doc.to_string();
+    parse(&out)?;
+    Ok(out)
+}
+
+/// Explicitly confirms versioned consent (setting `consent_version = 2`), optionally updating
+/// `enabled` and/or `rolls`, while preserving unrelated settings and comments.
+pub fn confirm_brain_consent(
+    text: &str,
+    enabled: Option<bool>,
+    rolls: Option<&[String]>,
+) -> Result<String, Vec<String>> {
+    let mut doc: DocumentMut = if text.trim().is_empty() {
+        TEMPLATE.parse().expect("template is valid")
+    } else {
+        text.parse().map_err(|e| vec![format!("config.toml is not valid TOML: {e}")])?
+    };
+    if doc.get("brain").is_none() {
+        doc["brain"] = Item::Table(Table::new());
+    }
+    doc["brain"]["consent_version"] = value(i64::from(BRAIN_CONSENT_VERSION));
+    if let Some(en) = enabled {
+        doc["brain"]["enabled"] = value(en);
+    }
+    if let Some(r) = rolls {
+        doc["brain"]["rolls"] = value(roll_array(r.iter().map(String::as_str)));
+    } else if doc["brain"].get("rolls").is_none() {
+        doc["brain"]["rolls"] = value(Array::new());
+    }
+    let out = doc.to_string();
+    parse(&out)?;
+    Ok(out)
+}
+
 /// Writes the whole list of rolls a coding agent may read (used by `pasteroll brain add/remove`).
 pub fn set_brain_rolls(text: &str, rolls: &[String]) -> Result<String, Vec<String>> {
-    write_item(text, "brain", "rolls", value(roll_array(rolls.iter().map(String::as_str))))
+    let mut doc: DocumentMut = if text.trim().is_empty() {
+        TEMPLATE.parse().expect("template is valid")
+    } else {
+        text.parse().map_err(|e| vec![format!("config.toml is not valid TOML: {e}")])?
+    };
+    if doc.get("brain").is_none() {
+        doc["brain"] = Item::Table(Table::new());
+    }
+    doc["brain"]["rolls"] = value(roll_array(rolls.iter().map(String::as_str)));
+    if rolls.is_empty() {
+        // Clearing all legacy rolls eliminates any ambiguous legacy Main default.
+        doc["brain"]["consent_version"] = value(i64::from(BRAIN_CONSENT_VERSION));
+    }
+    let out = doc.to_string();
+    parse(&out)?;
+    Ok(out)
+}
+
+/// Updates `[brain]` preferences from the Settings UI without rewriting unrelated sections or
+/// silently confirming an unversioned legacy roll allowlist.
+pub fn set_brain_settings(text: &str, brain: &BrainSettings) -> Result<String, Vec<String>> {
+    let existing = if text.trim().is_empty() { Config::default() } else { parse(text)? };
+    let mut doc: DocumentMut = if text.trim().is_empty() {
+        TEMPLATE.parse().expect("template is valid")
+    } else {
+        text.parse().map_err(|e| vec![format!("config.toml is not valid TOML: {e}")])?
+    };
+    if doc.get("brain").is_none() {
+        doc["brain"] = Item::Table(Table::new());
+    }
+    doc["brain"]["enabled"] = value(brain.enabled);
+    if brain.consent_version >= BRAIN_CONSENT_VERSION || !existing.brain.legacy_consent_pending() {
+        doc["brain"]["consent_version"] = value(i64::from(BRAIN_CONSENT_VERSION));
+        doc["brain"]["rolls"] = value(roll_array(brain.rolls.iter().map(String::as_str)));
+    }
+    doc["brain"]["include_ocr"] = value(brain.include_ocr);
+    doc["brain"]["include_images"] = value(brain.include_images);
+    doc["brain"]["include_paths"] = value(brain.include_paths);
+    doc["brain"]["include_source_app"] = value(brain.include_source_app);
+    doc["brain"]["redact_secrets"] = value(brain.redact_secrets);
+    doc["brain"]["max_clips"] = value(brain.max_clips as i64);
+    doc["brain"]["max_clip_chars"] = value(brain.max_clip_chars as i64);
+    doc["brain"]["max_response_chars"] = value(brain.max_response_chars as i64);
+    doc["brain"]["max_image_kb"] = value(brain.max_image_kb as i64);
+    doc["brain"]["handoff_minutes"] = value(i64::from(brain.handoff_minutes));
+    doc["brain"]["search_window_key"] = value(
+        brain
+            .search_window_key
+            .as_ref()
+            .map(crate::bindings::Combo::text)
+            .unwrap_or_default(),
+    );
+    let out = doc.to_string();
+    parse(&out)?;
+    Ok(out)
 }
 
 fn roll_array<'a>(names: impl Iterator<Item = &'a str>) -> Array {
@@ -1005,23 +1264,34 @@ mod tests {
         let c = parse("").unwrap();
         assert_eq!(c.brain, BrainSettings::default());
         assert!(!c.brain.enabled);
-        assert_eq!(c.brain.rolls, vec!["main".to_owned()]);
+        assert!(c.brain.rolls.is_empty(), "new profiles must start with an empty roll allowlist");
+        assert!(!c.brain.legacy_consent_pending());
         assert_eq!(parse(TEMPLATE).unwrap().brain, BrainSettings::default());
 
-        let c = parse("[brain]\nenabled = true\nrolls = [\"Main\", \"Work\"]\nmax_clips = 10\ninclude_images = true\nmax_clip_chars = 2000\nmax_image_kb = 512\n").unwrap();
-        assert!(c.brain.enabled && c.brain.include_images);
+        let c = parse("[brain]\nconsent_version = 2\nenabled = true\nrolls = [\"Main\", \"Work\"]\nmax_clips = 10\ninclude_ocr = true\ninclude_images = true\ninclude_paths = true\ninclude_source_app = true\nmax_clip_chars = 2000\nmax_image_kb = 512\nmax_response_chars = 10000\nhandoff_minutes = 15\nredact_secrets = false\n").unwrap();
+        assert!(c.brain.enabled && c.brain.include_ocr && c.brain.include_images && c.brain.include_paths && c.brain.include_source_app);
+        assert!(!c.brain.redact_secrets && !c.brain.legacy_consent_pending());
         assert_eq!(c.brain.rolls, vec!["Main".to_owned(), "Work".to_owned()]);
-        assert_eq!((c.brain.max_clips, c.brain.max_clip_chars, c.brain.max_image_kb), (10, 2000, 512));
+        assert_eq!((c.brain.max_clips, c.brain.max_clip_chars, c.brain.max_image_kb, c.brain.max_response_chars, c.brain.handoff_minutes), (10, 2000, 512, 10000, 15));
 
         assert!(parse("[brain]\nenabled = 1\n").is_err());
+        assert!(parse("[brain]\nconsent_version = 99\n").is_err());
+        assert!(parse("[brain]\nconsent_version = 0\n").is_err());
         assert!(parse("[brain]\nrolls = \"main\"\n").is_err());
         assert!(parse("[brain]\nmax_clips = 0\n").is_err());
         assert!(parse("[brain]\nmax_clip_chars = 10\n").is_err());
         assert!(parse("[brain]\nmax_image_kb = 999999\n").is_err());
+        assert!(parse("[brain]\nmax_response_chars = 100\n").is_err());
+        assert!(parse("[brain]\nhandoff_minutes = 0\n").is_err());
         assert!(parse("[brain]\nother = true\n").is_err());
 
+        // Fresh profile + brain on grants zero rolls and needs no legacy review.
         let out = set_value("", "brain.enabled", "yes").unwrap();
-        assert!(parse(&out).unwrap().brain.enabled);
+        let parsed = parse(&out).unwrap();
+        assert!(parsed.brain.enabled);
+        assert!(parsed.brain.rolls.is_empty());
+        assert!(!parsed.brain.legacy_consent_pending());
+
         let out = set_value(&out, "brain.rolls", "main, Work").unwrap();
         assert_eq!(parse(&out).unwrap().brain.rolls, vec!["main".to_owned(), "Work".to_owned()]);
         assert!(set_value("", "brain.max_clips", "501").is_err(), "validated by parse");
@@ -1030,6 +1300,43 @@ mod tests {
         // the CLI's list keeps a comma inside a roll name as one name
         let out = set_brain_rolls("", &["Work, Ltd".to_owned(), "Main".to_owned()]).unwrap();
         assert_eq!(parse(&out).unwrap().brain.rolls, vec!["Work, Ltd".to_owned(), "Main".to_owned()]);
+    }
+
+    #[test]
+    fn legacy_unversioned_brain_config_pauses_access_even_across_disable_and_reenable() {
+        // Legacy beta.27 config with enabled = true and rolls = ["main"]
+        let legacy_on = "[brain]\nenabled = true\nrolls = [\"main\"]\n";
+        let c = parse(legacy_on).unwrap();
+        assert!(c.brain.legacy_consent_pending());
+
+        // Legacy beta.27 config with enabled = false and rolls = ["main"]
+        let legacy_off = "# user comment\n[limits]\nmax_clips = 500\n[brain]\nenabled = false\nrolls = [\"main\"]\n";
+        let c = parse(legacy_off).unwrap();
+        assert!(c.brain.legacy_consent_pending());
+
+        // Re-enabling without confirming must NOT silently confirm legacy Main.
+        let reenabled = set_brain_enabled(legacy_off, true).unwrap();
+        let c2 = parse(&reenabled).unwrap();
+        assert!(c2.brain.enabled);
+        assert!(c2.brain.legacy_consent_pending(), "legacy Main must stay paused until confirmed");
+        assert!(reenabled.contains("# user comment") && reenabled.contains("max_clips = 500"));
+
+        // Disabling a legacy-on profile then re-enabling still requires confirmation.
+        let turned_off = set_brain_enabled(legacy_on, false).unwrap();
+        let turned_on = set_brain_enabled(&turned_off, true).unwrap();
+        assert!(parse(&turned_on).unwrap().brain.legacy_consent_pending());
+
+        // Explicit confirmation or clearing legacy rolls resolves the pause.
+        let cleared = set_brain_rolls(&turned_on, &[]).unwrap();
+        let c3 = parse(&cleared).unwrap();
+        assert!(c3.brain.rolls.is_empty());
+        assert!(!c3.brain.legacy_consent_pending());
+
+        let confirmed = confirm_brain_consent(legacy_on, Some(true), Some(&["Work".to_owned()])).unwrap();
+        let c4 = parse(&confirmed).unwrap();
+        assert!(c4.brain.enabled);
+        assert_eq!(c4.brain.rolls, vec!["Work".to_owned()]);
+        assert!(!c4.brain.legacy_consent_pending());
     }
 
     #[test]

@@ -222,8 +222,14 @@ pub enum PinResult {
 }
 
 mod batches;
-pub use batches::{BatchPart, BatchPreview};
-use batches::decode_batch_text;
+pub mod handoff;
+pub use batches::{BatchContents, BatchPart, BatchPreview, BatchVersion};
+pub use handoff::{
+    format_handoff_handle, parse_handoff_handle, HandoffDraftItem, HandoffHeader, HandoffItemFull,
+    HandoffItemMeta, HandoffOcrStatus, HandoffPermissions, HANDOFF_MAX_IMAGE_BYTES, HANDOFF_MAX_ITEMS,
+    HANDOFF_MAX_TEXT_BYTES,
+};
+use batches::{decode_batch_text, is_batch_body};
 
 pub struct Store {
     conn: Connection,
@@ -299,6 +305,38 @@ CREATE TABLE IF NOT EXISTS usage(
 CREATE TRIGGER IF NOT EXISTS usage_cleanup AFTER DELETE ON clips
 BEGIN
     DELETE FROM usage WHERE clip_id = old.id;
+END;
+-- Temporary agent handoff (encrypted snapshot; additive, older builds ignore these tables).
+CREATE TABLE IF NOT EXISTS agent_handoff(
+    slot         INTEGER PRIMARY KEY CHECK (slot = 1),
+    generation   INTEGER NOT NULL,
+    handoff_id   TEXT    NOT NULL,
+    created_at   INTEGER NOT NULL,
+    expires_at   INTEGER NOT NULL,
+    perm_flags   INTEGER NOT NULL,
+    uid          BLOB    NOT NULL,
+    meta_body    BLOB    NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agent_handoff_items(
+    generation   INTEGER NOT NULL,
+    item_index   INTEGER NOT NULL,
+    source_clip  INTEGER,
+    kind         INTEGER NOT NULL,
+    byte_len     INTEGER NOT NULL,
+    width        INTEGER NOT NULL DEFAULT 0,
+    height       INTEGER NOT NULL DEFAULT 0,
+    copied_at    INTEGER NOT NULL DEFAULT 0,
+    flags        INTEGER NOT NULL DEFAULT 0,
+    uid          BLOB    NOT NULL,
+    meta         BLOB    NOT NULL,
+    body         BLOB,
+    PRIMARY KEY (generation, item_index)
+);
+CREATE INDEX IF NOT EXISTS agent_handoff_source ON agent_handoff_items(source_clip);
+CREATE TRIGGER IF NOT EXISTS agent_handoff_clip_cleanup AFTER DELETE ON clips
+BEGIN
+    DELETE FROM agent_handoff_items WHERE source_clip = old.id;
+    DELETE FROM agent_handoff WHERE NOT EXISTS(SELECT 1 FROM agent_handoff_items);
 END;
 ";
 
@@ -640,6 +678,7 @@ impl Store {
         }
         removed += self.trim_to_limits()?;
         removed += self.purge_trash(now)?;
+        let _ = self.purge_expired_handoff(now)?;
         if removed > 0 {
             self.scrub()?;
         }
@@ -799,19 +838,24 @@ impl Store {
     }
 
     pub fn preview(&self, id: i64, max_chars: usize) -> Result<Option<Preview>, StoreError> {
-        Ok(self.body(id)?.map(|(kind, mut plain)| {
+        Ok(self.body(id)?.and_then(|(kind, mut plain)| {
             let preview = match kind {
-                Kind::Image => Preview { kind, text: String::new(), truncated: false, total_chars: 0 },
+                Kind::Image => Some(Preview { kind, text: String::new(), truncated: false, total_chars: 0 }),
                 _ => {
-                    let batch = (kind == Kind::Text)
-                        .then(|| decode_batch_text(&plain)).flatten();
-                    let s = batch.map_or_else(|| String::from_utf8_lossy(&plain), std::borrow::Cow::Borrowed);
-                    let total_chars = s.chars().count();
-                    let mut it = s.char_indices();
-                    match it.nth(max_chars) {
-                        Some((cut, _)) => Preview { kind, text: s[..cut].to_owned(), truncated: true, total_chars },
-                        None => Preview { kind, text: s.into_owned(), truncated: false, total_chars },
-                    }
+                    let text_cow = if kind == Kind::Text && is_batch_body(&plain) {
+                        // Never fall back to raw serialized batch bytes if a batch is damaged.
+                        decode_batch_text(&plain).map(std::borrow::Cow::Borrowed)
+                    } else {
+                        Some(String::from_utf8_lossy(&plain))
+                    };
+                    text_cow.map(|s| {
+                        let total_chars = s.chars().count();
+                        let mut it = s.char_indices();
+                        match it.nth(max_chars) {
+                            Some((cut, _)) => Preview { kind, text: s[..cut].to_owned(), truncated: true, total_chars },
+                            None => Preview { kind, text: s.into_owned(), truncated: false, total_chars },
+                        }
+                    })
                 }
             };
             plain.zeroize();
@@ -822,10 +866,16 @@ impl Store {
     /// Full text of a text clip (for a whole-clip paste).
     pub fn text(&self, id: i64) -> Result<Option<String>, StoreError> {
         Ok(self.body(id)?.and_then(|(k, mut plain)| {
-            let text = (k == Kind::Text).then(|| {
-                decode_batch_text(&plain).map(str::to_owned)
-                    .unwrap_or_else(|| String::from_utf8_lossy(&plain).into_owned())
-            });
+            let text = if k == Kind::Text {
+                if is_batch_body(&plain) {
+                    // Never fall back to raw serialized batch bytes if a batch is damaged.
+                    decode_batch_text(&plain).map(str::to_owned)
+                } else {
+                    Some(String::from_utf8_lossy(&plain).into_owned())
+                }
+            } else {
+                None
+            };
             plain.zeroize();
             text
         }))
@@ -866,6 +916,7 @@ impl Store {
         let Some((size, pinned, trashed)) = row else { return Ok(false) };
         let rolled = self.roll_of(id)?.is_some();
         self.conn.execute("DELETE FROM clips WHERE id = ?1", [id])?;
+        self.revoke_handoff_clip(id)?;
         if trashed.is_none() {
             if pinned != 0 {
                 self.pins -= 1;
@@ -886,6 +937,7 @@ impl Store {
     pub fn trash(&mut self, id: i64, now: i64) -> Result<bool, StoreError> {
         let n = self.conn.execute("UPDATE clips SET trashed = ?1 WHERE id = ?2 AND trashed IS NULL", params![now, id])?;
         if n > 0 {
+            self.revoke_handoff_clip(id)?;
             self.recount()?;
         }
         Ok(n > 0)
@@ -968,6 +1020,7 @@ impl Store {
         } else {
             tx.execute("DELETE FROM clips", [])?
         };
+        Self::revoke_handoff_on_clear(&tx, keep_pinned)?;
         tx.execute(
             "INSERT INTO meta(k, v) VALUES('history_clear_revision', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
             [revision.to_le_bytes().as_slice()],
@@ -1213,6 +1266,7 @@ impl Store {
             return Err(StoreError::Unreadable(unreadable));
         }
         Self::reseal_roll_names(&tx, &self.vault, &new_vault)?;
+        Self::reseal_agent_state(&tx, &self.vault, &new_vault, now)?;
         let check = new_vault.seal(Self::KEY_CHECK_AAD, Self::KEY_CHECK);
         tx.execute(
             "INSERT INTO meta(k, v) VALUES('key_check', ?1) ON CONFLICT(k) DO UPDATE SET v = excluded.v",

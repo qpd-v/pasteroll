@@ -14,6 +14,7 @@
 
 mod collapse;
 mod editor;
+mod handoff;
 mod joinpanel;
 mod replay;
 mod keep;
@@ -237,6 +238,8 @@ struct Ui {
     /// The options card for pasting several clips together, while it is open.
     join: Option<joinpanel::JoinPanel>,
     replay: Option<replay::ReplayDraft>,
+    /// The compact "Share with agent..." review card, while it is open.
+    share: Option<handoff::ShareDraft>,
     /// Multi-paste is switched on (its button): a plain click chooses a clip.
     multi_on: bool,
     /// The tall card turning into a one-line row while clips are being chosen, and back.
@@ -382,6 +385,12 @@ pub struct Controller {
     rolls: rolls::Rolls,
     /// When a pinned-open carousel was last brought back above the other topmost windows.
     last_raise_ms: u64,
+    /// Cached visible footer indicator for an active temporary agent handoff.
+    agent_badge: String,
+    /// Whether an active temporary agent handoff currently exists.
+    has_handoff: bool,
+    /// When `agent_badge` was last polled (ms).
+    handoff_checked_ms: u64,
 }
 
 fn thousands(n: usize) -> String {
@@ -515,6 +524,9 @@ impl Controller {
             kept_wheel: pasteroll_core::WheelAccumulator::new(),
             rolls: rolls::Rolls::default(),
             last_raise_ms: 0,
+            agent_badge: String::new(),
+            has_handoff: false,
+            handoff_checked_ms: 0,
         }
     }
 
@@ -684,11 +696,12 @@ impl Controller {
         };
         // the image editor is modal: it takes every event meant for the carousel
         let consumed = self.editor.is_some() && self.editor_event(p, ev, now);
-        // so is the multi-paste options card
+        // so is the multi-paste options card and agent-share review card
         let replay = !consumed && self.open.as_ref().is_some_and(|o| o.ui.replay.is_some()) && self.replay_event(p, ev, now);
         let card = !consumed && !replay && self.open.as_ref().is_some_and(|o| o.ui.join.is_some()) && self.join_event(p, ev, now);
+        let share = !consumed && !replay && !card && self.open.as_ref().is_some_and(|o| o.ui.share.is_some()) && self.share_event(p, ev, now);
         match ev {
-            _ if consumed || replay || card => {}
+            _ if consumed || replay || card || share => {}
             Event::Activate => {
                 self.last_activity_ms = now;
                 self.activate(p, now);
@@ -803,7 +816,10 @@ impl Controller {
     /// The user did something: the idle clock starts again (and, in the viewer, the hooks' clock).
     fn touch(&mut self, p: &mut dyn Platform, now: u64) {
         self.last_activity_ms = now;
-        if self.viewer.is_some() || self.editor.is_some() {
+        if self.viewer.is_some()
+            || self.editor.is_some()
+            || self.open.as_ref().is_some_and(|o| o.ui.share.is_some())
+        {
             p.input_keepalive();
         }
     }
@@ -891,8 +907,10 @@ impl Controller {
                 menu: None,
                 join: None,
                 replay: None,
+                share: None,
             },
         });
+        self.refresh_handoff_ui(p, now);
         p.input_active(true);
         self.load_body();
         self.overlay = p.overlay_show(at);
@@ -1039,6 +1057,10 @@ impl Controller {
             }
         }
         self.forget_clip(id);
+        let now_ms = p.now_ms();
+        if self.refresh_handoff_ui(p, now_ms) {
+            p.agent_handoff_changed();
+        }
         if let (Some(o), Some(order)) = (self.open.as_mut(), order) {
             o.last_trashed = Some(Item { id, order });
         }
@@ -1056,6 +1078,10 @@ impl Controller {
             }
         }
         self.forget_clip(id);
+        let now_ms = p.now_ms();
+        if self.refresh_handoff_ui(p, now_ms) {
+            p.agent_handoff_changed();
+        }
         if let Some(o) = self.open.as_mut() {
             if o.last_trashed.as_ref().is_some_and(|i| i.id == id) {
                 o.last_trashed = None;
@@ -1709,6 +1735,23 @@ impl Controller {
                     self.pick_all(now);
                 }
             }
+            // opens the compact "Share with agent..." review for the selected clips (or current clip)
+            Key::CtrlShiftA => {
+                if !adding {
+                    let ids: Vec<i64> = self
+                        .open
+                        .as_ref()
+                        .map(|o| {
+                            if !o.ui.picks.is_empty() && self.ui_mode == UiMode::Complete {
+                                o.ui.picks.clone()
+                            } else {
+                                o.current_id().into_iter().collect()
+                            }
+                        })
+                        .unwrap_or_default();
+                    self.open_share_panel(p, ids, now);
+                }
+            }
             Key::CtrlM => {
                 if !adding {
                     self.toggle_multi_key();
@@ -2290,6 +2333,11 @@ impl Controller {
                 p.log(&format!("maintenance failed: {e}"));
             }
         }
+        if self.open.is_some() && now.saturating_sub(self.handoff_checked_ms) >= 1_000 {
+            if self.refresh_handoff_ui(p, now) {
+                self.dirty = true;
+            }
+        }
         let Some(open) = self.open.as_ref() else { return };
         // pinned open: no time limit, and leaving the window it began in does not close it
         if open.kept {
@@ -2299,7 +2347,7 @@ impl Controller {
             }
             return;
         }
-        if self.viewer.is_some() || self.editor.is_some() {
+        if self.viewer.is_some() || self.editor.is_some() || open.ui.share.is_some() {
             // reading takes time: the viewer has its own, longer limit, and keeps the hooks alive
             if now.saturating_sub(self.last_activity_ms) > VIEWER_IDLE_MS {
                 self.cancel(p, "idle timeout");
@@ -2542,17 +2590,24 @@ impl Controller {
         if let Some(st) = &self.status {
             vm.footer = st.text.clone();
         }
+        vm.agent_badge = self.agent_badge.clone();
         let words = if adding { Vec::new() } else { search::terms(&vm.query) };
         if !vm.slim {
             vm.picked = ids.iter().map(|id| picks.contains(id)).collect();
             vm.menu = menu_state.map(|m| {
                 let clips = if m.target.is_some() { 1 } else { picks.len().max(1) };
-                m.view(clips, !picks.is_empty(), &self.move_menu_items(), self.attachment_retry.is_some(), self.last_batch.is_some())
+                m.view(clips, !picks.is_empty(), &self.move_menu_items(), self.attachment_retry.is_some(), self.last_batch.is_some(), self.has_handoff)
             });
-            vm.panel = open.ui.replay.as_ref()
-                .map(|draft| draft.view(self.status.as_ref().map(|s| s.text.as_str())))
-                .or_else(|| open.ui.join.as_ref().map(joinpanel::JoinPanel::view));
         }
+        vm.panel = open.ui.share.as_ref()
+            .map(|draft| draft.view(self.status.as_ref().map(|s| s.text.as_str())))
+            .or_else(|| if !vm.slim {
+                open.ui.replay.as_ref()
+                    .map(|draft| draft.view(self.status.as_ref().map(|s| s.text.as_str())))
+                    .or_else(|| open.ui.join.as_ref().map(joinpanel::JoinPanel::view))
+            } else {
+                None
+            });
         for &id in &ids {
             let (kind, pinned, mut title, meta, multi) = self.row_info(id);
             if kind == RowKind::Image && self.saved_ocr.enabled && !words.is_empty() && !vm.slim {

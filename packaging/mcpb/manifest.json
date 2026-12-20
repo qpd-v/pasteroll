@@ -1,0 +1,86 @@
+{
+  "manifest_version": "0.3",
+  "name": "pasteroll",
+  "display_name": "Pasteroll",
+  "version": "0.1.0-beta.28",
+  "description": "Local, read-only MCP bridge to your installed Pasteroll clipboard handoffs (off by default, no network access).",
+  "long_description": "Launches your installed Pasteroll executable in read-only stdio MCP mode (`pasteroll mcp`). Never bundles a duplicate binary so Pasteroll updates, versioned consent, secret redaction, and 30-minute temporary handoffs always stay authoritative.",
+  "author": {
+    "name": "qpd-v",
+    "url": "https://github.com/qpd-v"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/qpd-v/pasteroll"
+  },
+  "homepage": "https://pasteroll.com/agents/",
+  "documentation": "https://pasteroll.com/agents/",
+  "support": "https://github.com/qpd-v/pasteroll/issues",
+  "license": "MIT OR Apache-2.0",
+  "keywords": [
+    "mcp",
+    "clipboard",
+    "local-first",
+    "ocr",
+    "privacy"
+  ],
+  "server": {
+    "type": "node",
+    "entry_point": "server/launch-pasteroll-mcp.mjs",
+    "mcp_config": {
+      "command": "node",
+      "args": [
+        "${__dirname}/server/launch-pasteroll-mcp.mjs"
+      ],
+      "env": {
+        "PASTEROLL_EXE": "${user_config.pasteroll_path}",
+        "PASTEROLL_DB": "${user_config.db_path}"
+      }
+    }
+  },
+  "tools": [
+    {
+      "name": "brain_status",
+      "description": "Inspect Agent access status, active handoff metadata, and limits without revealing private history."
+    },
+    {
+      "name": "brain_list",
+      "description": "List authorized handoff or legacy roll metadata and optional short previews (never PNG bytes)."
+    },
+    {
+      "name": "brain_read",
+      "description": "Read authorized clips with optional time, app, kind, and favorites filters."
+    },
+    {
+      "name": "brain_search",
+      "description": "Multi-word search across authorized text, file names, and opted-in local OCR text."
+    },
+    {
+      "name": "brain_get",
+      "description": "Fetch one or more authorized items by handle or ID within the total response budget."
+    }
+  ],
+  "compatibility": {
+    "platforms": [
+      "win32",
+      "linux"
+    ],
+    "runtimes": {
+      "node": ">=18.0.0"
+    }
+  },
+  "user_config": {
+    "pasteroll_path": {
+      "type": "file",
+      "title": "Pasteroll executable path (optional)",
+      "description": "Leave empty to use your standard Pasteroll installation, or pick pasteroll.exe / pasteroll for Portable mode.",
+      "required": false
+    },
+    "db_path": {
+      "type": "file",
+      "title": "Custom history.db path (optional)",
+      "description": "Leave empty for the default profile. Never used with Portable mode; missing paths fail closed instead of falling back.",
+      "required": false
+    }
+  }
+}

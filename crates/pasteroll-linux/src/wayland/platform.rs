@@ -900,6 +900,33 @@ impl Platform for GnomePlatform {
             .map(|c| c.custom_filters)
             .map_err(|problems| problems.join("; "))
     }
+
+    fn brain_settings(&self) -> pasteroll_core::config::BrainSettings {
+        ks::load_config(&self.db)
+            .map(|c| c.brain)
+            .unwrap_or_default()
+    }
+
+    fn enable_brain_for_handoff(
+        &mut self,
+        clear_legacy_rolls: bool,
+    ) -> Result<pasteroll_core::config::BrainSettings, String> {
+        let text = ks::read_config_text(&self.db)
+            .map_err(|_| "settings could not be read".to_string())?;
+        let rolls_arg: Option<Vec<String>> = clear_legacy_rolls.then(Vec::new);
+        let new_text = pasteroll_core::config::confirm_brain_consent(&text, Some(true), rolls_arg.as_deref())
+            .map_err(|problems| problems.join("; "))?;
+        ks::write_config_text::<crate::sys::LinuxOs>(&self.db, &new_text)
+            .map_err(|_| "settings could not be saved".to_string())?;
+        if clear_legacy_rolls {
+            if let Ok(store) = ks::open_store::<crate::sys::LinuxOs>(&self.db) {
+                let _ = store.clear_roll_grants();
+            }
+        }
+        ks::load_config(&self.db)
+            .map(|c| c.brain)
+            .map_err(|problems| problems.join("; "))
+    }
 }
 
 impl Drop for GnomePlatform {

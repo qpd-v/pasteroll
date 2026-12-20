@@ -1818,7 +1818,7 @@ impl Controller {
                 }
             }
             // the keys for choosing several clips belong to the carousel
-            Key::Tab | Key::CtrlM | Key::CtrlUp | Key::CtrlDown | Key::ShiftUp | Key::ShiftDown => {}
+            Key::Tab | Key::CtrlM | Key::CtrlShiftA | Key::CtrlUp | Key::CtrlDown | Key::ShiftUp | Key::ShiftDown => {}
         }
     }
 

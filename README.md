@@ -1,21 +1,19 @@
 # Pasteroll
 
-A clipboard history you can scroll with the mouse wheel. Copy as usual; when you need an earlier
-clip, press **Ctrl+Shift+middle-click**, scroll through your history right where you are working,
-and paste the whole clip, or select just a part of it and paste only that.
+A local, encrypted clipboard history you scroll at the pointer — with an optional, strictly read-only MCP server for sharing chosen clips and screenshots with coding agents. Copy as usual; when you need an earlier clip, press **Ctrl+Shift+middle-click**, scroll through your history right where you are working, paste a whole clip or partial selection, or choose **Share with agent…** (`Ctrl+Shift+A`) to share only selected items temporarily while keeping the rest of your clipboard private.
 
-**Status: public beta.** Windows is at `0.1.0-beta.27`; Linux (X11 and experimental GNOME 46 Wayland) stays on
-`0.1.0-beta.26`. It works and is tested, but it is young. Expect rough edges and
-please [report them](https://github.com/qpd-v/pasteroll/issues).
+**Status: public beta.** Windows is at `0.1.0-beta.28`; Linux (X11 and experimental GNOME 46 Wayland) stays on `0.1.0-beta.26`. Expect rough edges and please [report them](https://github.com/qpd-v/pasteroll/issues).
 
 | | Windows 10 / 11 | Linux (X11) |
 |---|---|---|
-| Download | [Setup EXE](https://pasteroll.com/downloads/pasteroll-0.1.0-beta.27-windows-x64-setup.exe) Â· [Portable ZIP](https://pasteroll.com/downloads/pasteroll-0.1.0-beta.27-windows-x64-portable.zip) | [Static archive](https://pasteroll.com/downloads/pasteroll-0.1.0-beta.26-linux-x86_64.tar.gz) Â· [Debian/Ubuntu .deb](https://pasteroll.com/downloads/pasteroll_0.1.0-beta.26_amd64.deb) |
-| Tray icon | yes | StatusNotifier (KDE, GNOME with AppIndicator, Ubuntu) or XEmbed |
+| Published download | [Setup EXE](https://pasteroll.com/downloads/pasteroll-0.1.0-beta.28-windows-x64-setup.exe) · [Portable ZIP](https://pasteroll.com/downloads/pasteroll-0.1.0-beta.28-windows-x64-portable.zip) | [Static archive](https://pasteroll.com/downloads/pasteroll-0.1.0-beta.26-linux-x86_64.tar.gz) · [Debian/Ubuntu .deb](https://pasteroll.com/downloads/pasteroll_0.1.0-beta.26_amd64.deb) |
+| Tray icon | yes (includes *Agent access…* and *Search shared items…*) | StatusNotifier (KDE, GNOME with AppIndicator, Ubuntu) or XEmbed |
+| Local MCP (`pasteroll mcp`) | yes (stdio; temporary handoffs + Settings UI) | yes (stdio; shared Rust core & CLI; native Settings UI pending) |
 | Wayland | n/a | experimental GNOME 46; separate packages and setup below |
 | macOS | not available | |
 
-[Release notes and testing status](https://github.com/qpd-v/pasteroll/releases/tag/v0.1.0-beta.27) ·
+[Agent setup & permissions](https://pasteroll.com/agents/) ·
+[Release notes and testing status](https://github.com/qpd-v/pasteroll/releases/tag/v0.1.0-beta.28) ·
 [one SHA256SUMS for all six packages](https://pasteroll.com/downloads/SHA256SUMS)
 
 
@@ -90,11 +88,12 @@ the experimental packages; it does not indicate broader Wayland compatibility.
   choose the keys and what each sideways click does. Search, filters, choosing and pasting work in
   every roll. Clips in a custom roll are not removed by the limits, like favorites. A pinned-open
   carousel rolls with the tilt wheel over it.
-- **Agent brain (MCP)**: a local, read-only MCP server (`pasteroll mcp`) lets Claude Code, Codex and
-  OpenCode read the rolls you choose. Turn it on with `pasteroll brain on`, share rolls with
-  `pasteroll brain add Work`, and print the three harness entries with `pasteroll mcp-config`. It is
-  part of the same program (no separate download), uses no port and sends nothing itself: each
-  harness starts its own copy against the same encrypted history. Images are off by default.
+- **Temporary agent handoffs & local MCP (`pasteroll mcp`)**: select one clip, a Multi-paste selection,
+  or a saved Batch and choose **Share with agent…** (`Ctrl+Shift+A`) to review and freeze an encrypted
+  30-minute handoff for Codex, Claude Code, OpenCode, or ChatGPT desktop (STDIO). Defaults strictly to
+  text and file names only—full file paths, existing local OCR text, full pictures, and source-app
+  metadata each require explicit opt-in toggles. Local secret detection withholds likely credentials
+  by default. Built into the same executable with no network listener and zero write tools.
 
 - **Pin it open**: the pin button in the search bar (or Ctrl+K) keeps the carousel on top of the other
   windows while you use them. The keyboard and the wheel go back to the window you are using; the wheel
@@ -157,13 +156,13 @@ the experimental packages; it does not indicate broader Wayland compatibility.
 
 ### Windows
 
-1. Download `pasteroll-0.1.0-beta.27-windows-x64-setup.exe` and `SHA256SUMS` from the
-   [beta.27 release](https://github.com/qpd-v/pasteroll/releases/tag/v0.1.0-beta.27) and
+1. Download `pasteroll-0.1.0-beta.28-windows-x64-setup.exe` and `SHA256SUMS` from the
+   [beta.28 release](https://github.com/qpd-v/pasteroll/releases/tag/v0.1.0-beta.28) and
    [verify the checksum](#verify-your-download).
 2. Run the setup wizard. **Only for me** is the default and needs no administrator rights;
    **For all users** needs UAC. Start menu is on by default; desktop shortcut and autostart are off.
 
-For portable use, extract `pasteroll-0.1.0-beta.27-windows-x64-portable.zip` and run `pasteroll.exe`.
+For portable use, extract `pasteroll-0.1.0-beta.28-windows-x64-portable.zip` and run `pasteroll.exe`.
 Its included `portable.txt` keeps application data in the adjacent `data` folder.
 
 > **"Windows protected your PC"**: the beta is **not code-signed yet**, so SmartScreen shows
@@ -206,6 +205,7 @@ The X11 backend does not provide full native Wayland support.
 | double-click / drag in the preview | select part of a clip to paste |
 | Ctrl+F | make a clip a favorite, or remove it |
 | Ctrl+K | pin the carousel open (on Windows) |
+| Ctrl+Shift+A | open **Share with agent…** review panel for the shown clip, selection, or saved Batch |
 | Delete / Ctrl+Z | move a clip to the recycle bin / bring it back |
 | Shift+Delete, Shift+click on the bin button | delete for good (asks first) |
 | Ctrl+E, or the card's Expand button | open the expanded viewer |
@@ -274,39 +274,54 @@ and custom filters.
 
 ```
 pasteroll run | status | config [show|path|init|set KEY VALUE] | exclude PROGRAM
-          | brain [status|on|off|add ROLL|remove ROLL] | mcp | mcp-config
+          | brain [status|on|off|confirm|clear-rolls|clear-handoff|add ROLL|remove ROLL]
+          | mcp | mcp-config | mcp-schema
           | clear --yes | repair --yes | rotate-key | key-export --out FILE | key-import --in FILE
           | stop | install | uninstall [--remove-data --yes] | autostart [on|off] | --version
 ```
 
 ### Coding agents (MCP)
 
-`pasteroll mcp` is a local MCP server over stdio. It is read-only: it can list, read and search the
-rolls you share, and it has no tool that copies, pastes, writes or deletes anything. It is in the
-same program, so there is no companion download and no version to keep in step.
+`pasteroll mcp` is a local, strictly read-only MCP server over stdio. It is built into the same executable,
+opens no network port, and exposes zero tools that write, copy, paste, or delete anything.
+
+- **Off by default, empty allowlist (`beta.28` source):** new profiles start with `enabled = false` and
+  `rolls = []`. Enabling Agent access alone grants **zero clips**. Upgraded configs from older versions
+  pause access until you explicitly run `pasteroll brain clear-rolls` (recommended) or `pasteroll brain confirm`
+  (or review them in **Settings → Agent access**).
+- **Published `beta.27` (Windows) / `beta.26` (Linux) note:** if you are running a previously released
+  binary, run `pasteroll brain status`, `pasteroll brain off`, `pasteroll brain remove Main`, add only
+  a curated roll, verify `pasteroll brain status`, and only then run `pasteroll brain on`.
+- **Temporary handoff workflow (`beta.28` source):** select one clip, a Multi-paste selection, or a saved
+  Batch in Pasteroll and choose **Share with agent…** (`Ctrl+Shift+A` or right-click menu). Review
+  exactly what will be visible, optionally remove items or opt into full paths, existing local OCR text,
+  pictures, or source-app metadata, and confirm. Contents are frozen encrypted in SQLite for 30 minutes
+  (configurable) with generation-scoped handles (`h1:1`) that invalidate on replacement, expiry, deletion,
+  or **Clear shared items**.
+- **Read-only MCP tools (`beta.28` source):** `brain_status`, `brain_list` (bounded metadata and optional
+  previews, never PNG bytes, defaulting to the active handoff), `brain_read`, `brain_search` (multi-word
+  AND search across authorized text, file names, and opted-in OCR), and `brain_get` (`id` or `ids` array,
+  with total response budget and oversized image OCR fallback).
 
 ```
-pasteroll brain on                 # master switch (off by default)
-pasteroll brain add Work           # share a roll; "Main", "LEFT", "RIGHT", "Most used", "Images"
-pasteroll brain remove Work        # stop sharing it
-pasteroll brain status             # what is shared, with clip counts
-pasteroll mcp-config               # exact entries for Claude Code, Codex and OpenCode
+pasteroll brain status             # inspect state, active handoff, and caps
+pasteroll brain on                 # enable local MCP (grants zero clips by itself)
+pasteroll brain clear-handoff      # clear active shared handoff (leaves history intact)
+pasteroll brain off                # disable MCP and clear active handoff
+pasteroll mcp-config               # print exact STDIO entries (Codex, Claude Code, OpenCode, ChatGPT desktop)
+pasteroll mcp-schema               # print live JSON tool schemas from the server
 ```
 
-The server is started by each harness, so all of them can use it at the same time. They read the
-current history and the current `[brain]` settings on every call: adding or removing a roll in
-Pasteroll (or with `brain add/remove`) takes effect without restarting the harnesses. The
-`mcp-config` command prints the Claude Code command, the Codex `~/.codex/config.toml` table and the
-OpenCode `opencode.json` entry with this program's full path filled in.
+On Windows, **Settings → Agent access** manages the master switch, active handoff summary/clear,
+separate OCR/picture/path/app/secret toggles, request limits, copyable client setup instructions, and
+an optional hotkey for **Tray → Search shared items…** (a normal focusable, accessible window listing
+only authorized shared items for workflows where injected input cannot drive low-level carousel hooks).
 
-What a harness can read is only what you shared. Text is returned up to `max_clip_chars`; file clips
-return their paths; pictures are not sent unless `include_images = true` and they fit `max_image_kb`.
-The server caps every call at `max_clips`. Look at the `[brain]` section of `config.toml` for all of
-the limits. Nothing is written to the history by an agent.
-
-Privacy: the server itself sends nothing. But when a harness reads a clip, the harness may send that
-text to its model provider, exactly as if you had pasted it into the chat. That is why the brain is
-off by default and every roll is opt-in.
+Privacy: Pasteroll makes no network connection for MCP. Once a connected client reads a shared item,
+that client may send it to its model provider just as if you had pasted it into chat. Local secret
+protection withholds likely credentials by default, but detection is imperfect and screenshots may
+still show secrets even when OCR misses them. Revocation stops future reads and cannot recall results
+already returned to a client. See [PRIVACY.md](PRIVACY.md) and <https://pasteroll.com/agents/>.
 
 ## Your data and recovery
 
@@ -345,7 +360,7 @@ Each release has a `SHA256SUMS` file.
 
 ```powershell
 # Windows
-Get-FileHash .\pasteroll-0.1.0-beta.27-windows-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\pasteroll-0.1.0-beta.28-windows-x64-setup.exe -Algorithm SHA256
 ```
 ```sh
 # Linux

@@ -10,6 +10,18 @@ pub struct PanelGroup {
     pub label: String,
     pub options: Vec<String>,
     pub selected: usize,
+    /// Optional per-option toggle state (when non-empty, each `true` chip highlights independently).
+    pub toggled: Vec<bool>,
+}
+
+impl PanelGroup {
+    fn chip_on(&self, i: usize) -> bool {
+        if !self.toggled.is_empty() {
+            self.toggled.get(i).copied().unwrap_or(false)
+        } else {
+            i == self.selected
+        }
+    }
 }
 
 /// What a point on the card is.
@@ -63,13 +75,15 @@ const BUTTON_H: f32 = 32.0;
 
 pub fn panel_geometry(vm: &ViewModel, size_dip: (f32, f32)) -> Option<PanelGeometry> {
     let p = vm.panel.as_ref()?;
-    let w = (size_dip.0 - 2.0 * OUTER - 24.0).min(CARD_MAX_W);
-    let x = (size_dip.0 - w) / 2.0;
-    let y = 26.0;
-    let inner = w - 2.0 * PAD;
-    let mut gy = y + 46.0;
-    let group_h = if p.groups.len() > 3 { 46.0 } else { GROUP_H };
-    let preview_h = PREVIEW_H.min((size_dip.1 - gy - group_h * p.groups.len() as f32 - 104.0).max(20.0));
+    let w = (size_dip.0 - 2.0 * OUTER - 24.0).clamp(220.0, CARD_MAX_W);
+    let x = ((size_dip.0 - w) / 2.0).max(OUTER);
+    let y = if size_dip.1 < 320.0 { 12.0 } else { 24.0 };
+    let inner = (w - 2.0 * PAD).max(160.0);
+    let mut gy = y + 42.0;
+    let group_h = if p.groups.len() > 3 { 46.0 } else if size_dip.1 < 320.0 { 48.0 } else { GROUP_H };
+    let desired_preview = if p.groups.len() <= 2 { 136.0 } else { PREVIEW_H };
+    let avail_preview = size_dip.1 - OUTER - PAD - BUTTON_H - 22.0 - 24.0 - gy - group_h * p.groups.len() as f32;
+    let preview_h = desired_preview.min(avail_preview.max(24.0));
     let (mut labels, mut chips) = (Vec::new(), Vec::new());
     for g in &p.groups {
         labels.push(Rect { x: x + PAD, y: gy, w: inner, h: 16.0 });
@@ -87,12 +101,21 @@ pub fn panel_geometry(vm: &ViewModel, size_dip: (f32, f32)) -> Option<PanelGeome
     let preview = Rect { x: x + PAD, y: gy + 18.0, w: inner, h: preview_h };
     let note = Rect { x: x + PAD, y: preview.y + preview_h + 6.0, w: inner, h: 16.0 };
     let by = note.y + 22.0;
-    let (cw, pw) = (84.0, 104.0);
+    let gap = 8.0;
+    let max_total = inner;
+    let (mut cw, mut sw, mut pw) = (80.0_f32, 98.0_f32, 118.0_f32);
+    let total = cw + sw + pw + 2.0 * gap;
+    if total > max_total {
+        let ratio = (max_total - 2.0 * gap).max(90.0) / (cw + sw + pw);
+        cw *= ratio;
+        sw *= ratio;
+        pw *= ratio;
+    }
     let cancel = Rect { x: x + w - PAD - cw, y: by, w: cw, h: BUTTON_H };
-    let copy = Rect { x: cancel.x - 8.0 - cw, y: by, w: cw, h: BUTTON_H };
-    let paste = Rect { x: copy.x - 8.0 - pw, y: by, w: pw, h: BUTTON_H };
+    let copy = Rect { x: cancel.x - gap - sw, y: by, w: sw, h: BUTTON_H };
+    let paste = Rect { x: copy.x - gap - pw, y: by, w: pw, h: BUTTON_H };
     let card = Rect { x, y, w, h: by + BUTTON_H + PAD - y };
-    Some(PanelGeometry { card, title: Rect { x: x + PAD, y: y + 14.0, w: inner, h: 22.0 }, labels, chips, preview_label, preview, note, paste, copy, cancel })
+    Some(PanelGeometry { card, title: Rect { x: x + PAD, y: y + 12.0, w: inner, h: 22.0 }, labels, chips, preview_label, preview, note, paste, copy, cancel })
 }
 
 /// What is under `(px, py)` (pixels) on the card. Geometry only, so it can run on every pointer move.
@@ -138,7 +161,7 @@ impl Renderer {
             );
             for (oi, opt) in group.options.iter().enumerate() {
                 let r = g.chips[gi][oi];
-                let on = oi == group.selected;
+                let on = group.chip_on(oi);
                 let hot = p.hover == Some(PanelHit::Option(gi, oi));
                 if on {
                     cv.fill(r, 6.0, ACCENT, if hot { 1.0 } else { 0.92 });
@@ -146,15 +169,16 @@ impl Renderer {
                     cv.fill(r, 6.0, if hot { (66, 66, 78) } else { FIELD }, 1.0);
                     cv.stroke(r, 6.0, MENU_BORDER, 1.0, 1.0);
                 }
-                if focused && (hot || on) {
+                if focused && (hot || (group.toggled.is_empty() && on) || (!group.toggled.is_empty() && oi == group.selected)) {
                     cv.stroke(Rect { x: r.x - 2.0, y: r.y - 2.0, w: r.w + 4.0, h: r.h + 4.0 }, 8.0, FOREGROUND, 0.9, 1.3);
                 }
-                let tw = self.measure(opt, FONT_PX * s, 18.0 * s) / s;
+                let chip_px = if r.w < 96.0 { SMALL_PX } else { FONT_PX };
+                let tw = self.measure(opt, chip_px * s, 18.0 * s) / s;
                 self.draw_text(
                     cv,
                     opt,
-                    ((r.x + (r.w - tw) / 2.0) * s, (r.y + 6.0) * s),
-                    FONT_PX * s,
+                    ((r.x + (r.w - tw) / 2.0).max(r.x + 3.0) * s, (r.y + 6.0) * s),
+                    chip_px * s,
                     18.0 * s,
                     None,
                     Wrap::None,
@@ -186,12 +210,13 @@ impl Renderer {
             if p.focus == p.groups.len() + slot - 1 {
                 cv.stroke(Rect { x: r.x - 2.0, y: r.y - 2.0, w: r.w + 4.0, h: r.h + 4.0 }, 8.0, FOREGROUND, 0.9, 1.3);
             }
-            let tw = self.measure(text, FONT_PX * s, 18.0 * s) / s;
+            let btn_px = if r.w < 92.0 { SMALL_PX } else { FONT_PX };
+            let tw = self.measure(text, btn_px * s, 18.0 * s) / s;
             self.draw_text(
                 cv,
                 text,
-                ((r.x + (r.w - tw) / 2.0) * s, (r.y + 7.0) * s),
-                FONT_PX * s,
+                ((r.x + (r.w - tw) / 2.0).max(r.x + 3.0) * s, (r.y + 7.0) * s),
+                btn_px * s,
                 18.0 * s,
                 None,
                 Wrap::None,
@@ -211,9 +236,9 @@ mod tests {
             panel: Some(PanelView {
                 title: "Paste 3 clips together".into(),
                 groups: vec![
-                    PanelGroup { label: "Join with".into(), options: ["New line", "Space", "Comma", "Tab", "None"].map(String::from).to_vec(), selected: 0 },
-                    PanelGroup { label: "List style".into(), options: ["Plain", "Numbered", "Bulleted"].map(String::from).to_vec(), selected: 1 },
-                    PanelGroup { label: "Order".into(), options: ["As chosen", "Newest first", "Oldest first"].map(String::from).to_vec(), selected: 0 },
+                    PanelGroup { label: "Join with".into(), options: ["New line", "Space", "Comma", "Tab", "None"].map(String::from).to_vec(), selected: 0, toggled: Vec::new() },
+                    PanelGroup { label: "List style".into(), options: ["Plain", "Numbered", "Bulleted"].map(String::from).to_vec(), selected: 1, toggled: Vec::new() },
+                    PanelGroup { label: "Order".into(), options: ["As chosen", "Newest first", "Oldest first"].map(String::from).to_vec(), selected: 0, toggled: Vec::new() },
                 ],
                 preview: "1. one\n2. two".into(),
                 note: String::new(),
@@ -224,6 +249,41 @@ mod tests {
             }),
             ..ViewModel::default()
         }
+    }
+
+    #[test]
+    fn share_review_panel_fits_narrow_and_high_dpi_windows_without_overlap() {
+        let vm = ViewModel {
+            panel: Some(PanelView {
+                title: "Share 3 items with agent (30 min)".into(),
+                groups: vec![
+                    PanelGroup { label: "Item 1 of 3".into(), options: ["Prev", "Next", "Remove"].map(String::from).to_vec(), selected: usize::MAX, toggled: Vec::new() },
+                    PanelGroup { label: "Optional permissions".into(), options: ["Paths", "OCR", "Pictures", "App"].map(String::from).to_vec(), selected: 0, toggled: vec![false, true, false, false] },
+                ],
+                preview: "Text clip\nAny local MCP client can read these items.".into(),
+                note: "Likely credential withheld.".into(),
+                focus: 1,
+                hover: None,
+                primary_label: Some("Enable & Share"),
+                secondary_label: Some("Clear shared"),
+            }),
+            ..ViewModel::default()
+        };
+        for size in [(WIDTH, HEIGHT), (SLIM_WIDTH, SLIM_HEIGHT), (340.0, 290.0)] {
+            let g = panel_geometry(&vm, size).unwrap();
+            assert!(g.card.x >= OUTER - 0.1 && g.card.x + g.card.w <= size.0 - OUTER + 0.1, "{size:?} {:?}", g.card);
+            assert!(g.card.y + g.card.h <= size.1 - OUTER + 0.1, "{size:?} {:?}", g.card);
+            let all: Vec<Rect> = g.chips.iter().flatten().copied().chain([g.paste, g.copy, g.cancel, g.preview]).collect();
+            for (i, a) in all.iter().enumerate() {
+                for b in &all[i + 1..] {
+                    let apart = a.x + a.w <= b.x + 0.01 || b.x + b.w <= a.x + 0.01 || a.y + a.h <= b.y + 0.01 || b.y + b.h <= a.y + 0.01;
+                    assert!(apart, "{size:?}: {a:?} overlaps {b:?}");
+                }
+            }
+        }
+        let mut r = Renderer::new();
+        let hi = r.render(&vm, (WIDTH, HEIGHT), 2.0);
+        assert_eq!((hi.width, hi.height), ((WIDTH * 2.0) as u32, (HEIGHT * 2.0) as u32));
     }
 
     #[test]

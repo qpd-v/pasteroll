@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.0-beta.28 (Windows only)
+
+- **Closed MCP default-Main sharing gap:** new profiles start with Agent access disabled and an empty roll allowlist (`rolls = []`) so enabling Agent access alone grants zero clips. Upgraded configs with unversioned `[brain]` tables pause access until explicitly cleared (`pasteroll brain clear-rolls`) or confirmed (`pasteroll brain confirm` or **Settings → Agent access**). Status responses while disabled/paused reveal no private history counts, roll names, or local paths.
+- **Encrypted temporary handoffs (`Share with agent…`, `Ctrl+Shift+A`):** share a single clip, Multi-paste selection (in selection order), or saved Batch (decoded into structured parts) via a compact review card with item removal and separate opt-in toggles for full paths, existing local OCR text, full pictures, and source-app metadata (defaulting strictly to text and file names only). Frozen encrypted in SQLite with 30-minute default expiry, generation-scoped handles (`h1:1`), live carousel/tray sharing indicators, transactional replacement, and immediate revocation on clear/disable/delete/history-clear without affecting ordinary history.
+- **Local credential/secret protection & Batch safety:** detects and withholds likely credentials (API keys, JWTs, private-key blocks, Bearer headers, password assignments, sensitive filenames/paths) before search matching, truncation, or formatting without modifying stored clips. Prevents raw serialized Batch bodies from bypassing policy.
+- **Upgraded read-only MCP retrieval:** adds `brain_list` (bounded metadata + optional previews, never PNG bytes, defaulting to the active handoff), optional `scope`, `since_minutes`, `kind`, `source_app` (oracle-safe), and `favorites_only` filters, multi-word AND search across authorized text/filenames/OCR, multi-ID `brain_get` (`ids[]`), total response budget (`max_response_chars`), oversized image reporting with OCR fallback, `mcp-schema` CLI export, and verified ChatGPT desktop STDIO instructions in `mcp-config`.
+- **Windows Settings → Agent access & accessible Shared items window:** adds a native themed **Agent access** dialog (master switch, legacy consent review, active handoff summary & clear, separate permission/limit controls, client setup switcher + Copy button, and optional global hotkey) and a normal focusable **Tray → Search shared items…** window with real Search/List/Preview/Copy/Escape/focus-restoration controls while keeping release carousel injected-input protections intact.
+- Windows-only release; Linux X11 and experimental GNOME 46 packages remain on `0.1.0-beta.26`.
+
 ## 0.1.0-beta.27 (Windows only)
 
 - Captures tall full-page and 4K/HiDPI clipboard screenshots up to 68 megapixels and raises default history limits to 64 MB per clip and 1 GB total (existing `config.toml` files keep their saved settings until changed).

@@ -97,6 +97,8 @@ pub enum Command {
     CtrlDown,
     ShiftUp,
     ShiftDown,
+    /// Opens the compact "Share with agent..." review panel.
+    CtrlShiftA,
 }
 
 impl Command {
@@ -106,7 +108,7 @@ impl Command {
             Activate, Older, Newer, Confirm, Cancel, PageUp, PageDown, Delete, CtrlDelete, Backspace,
             CtrlBackspace, Tab, ClickPaste, ClickCancel, Left, Right, Home, End, F3, ShiftF3, F11, ShiftDelete,
             CtrlA, CtrlC, CtrlE, CtrlF, CtrlK, RollLeft, RollRight, CtrlI, CtrlS, CtrlZ, ClickOutside, CtrlY, CtrlM, CtrlUp, CtrlDown, ShiftUp,
-            ShiftDown,
+            ShiftDown, CtrlShiftA,
         ]
         .into_iter()
             .find(|c| *c as usize == v)
@@ -778,6 +780,7 @@ fn classify(vk: usize, scan: u32) -> Option<Out> {
         VK_BACK if ctrl_only => Some(Command::CtrlBackspace),
         VK_DELETE if shift && !ctrl && !alt && !win => Some(Command::ShiftDelete),
         VIRTUAL_KEY(0x41) if ctrl_only => Some(Command::CtrlA),
+        VIRTUAL_KEY(0x41) if ctrl && shift && !alt && !win => Some(Command::CtrlShiftA),
         VIRTUAL_KEY(0x43) if ctrl_only => Some(Command::CtrlC),
         VIRTUAL_KEY(0x45) if ctrl_only => Some(Command::CtrlE),
         VIRTUAL_KEY(0x46) if ctrl_only => Some(Command::CtrlF),

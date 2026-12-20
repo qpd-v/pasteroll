@@ -1274,4 +1274,29 @@ impl Platform for LinuxPlatform {
             .map(|c| c.custom_filters)
             .map_err(|problems| problems.join("; "))
     }
+
+    fn brain_settings(&self) -> pasteroll_core::config::BrainSettings {
+        pasteroll_core::keystore::load_config(&self.db)
+            .map(|c| c.brain)
+            .unwrap_or_default()
+    }
+
+    fn enable_brain_for_handoff(
+        &mut self,
+        clear_legacy_rolls: bool,
+    ) -> Result<pasteroll_core::config::BrainSettings, String> {
+        let text = pasteroll_core::keystore::read_config_text(&self.db)?;
+        let rolls_arg: Option<Vec<String>> = clear_legacy_rolls.then(Vec::new);
+        let new_text = pasteroll_core::config::confirm_brain_consent(&text, Some(true), rolls_arg.as_deref())
+            .map_err(|problems| problems.join("; "))?;
+        pasteroll_core::keystore::write_config_text::<sys::LinuxOs>(&self.db, &new_text)?;
+        if clear_legacy_rolls {
+            if let Ok(store) = pasteroll_core::keystore::open_store::<sys::LinuxOs>(&self.db) {
+                let _ = store.clear_roll_grants();
+            }
+        }
+        pasteroll_core::keystore::load_config(&self.db)
+            .map(|c| c.brain)
+            .map_err(|problems| problems.join("; "))
+    }
 }

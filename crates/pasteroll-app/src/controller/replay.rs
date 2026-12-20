@@ -25,6 +25,7 @@ impl ReplayDraft {
             label,
             options: names.iter().map(|name| (*name).into()).collect(),
             selected: usize::MAX,
+            toggled: Vec::new(),
         };
         if let Some(picker) = &self.replacement {
             return vec![actions(
@@ -50,6 +51,7 @@ impl ReplayDraft {
                     .map(String::from)
                     .to_vec(),
                 selected: BatchMode::ALL.iter().position(|m| *m == mode).unwrap_or(0),
+                toggled: Vec::new(),
             });
         } else {
             groups.push(PanelGroup {
@@ -59,6 +61,7 @@ impl ReplayDraft {
                     .iter()
                     .position(|s| *s == self.recipe.opts.sep)
                     .unwrap_or(0),
+                toggled: Vec::new(),
             });
             groups.push(PanelGroup {
                 label: "List style".into(),
@@ -67,6 +70,7 @@ impl ReplayDraft {
                     .iter()
                     .position(|s| *s == self.recipe.opts.style)
                     .unwrap_or(0),
+                toggled: Vec::new(),
             });
         }
         groups

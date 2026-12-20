@@ -274,6 +274,8 @@ pub struct ViewModel {
     pub pins: Vec<PinView>,
     /// The popup for the pinned clip the pointer rests on.
     pub pin_tip: Option<PinTip>,
+    /// Visible indicator when an active temporary agent handoff is live (e.g. "Shared: 3 · 28m").
+    pub agent_badge: String,
     /// 0 = the active clip is the tall card, 1 = it has collapsed to a one-line row like the rest
     /// (Complete, while clips are being chosen for a multiple paste). In between it is moving.
     pub collapse: f32,
@@ -295,6 +297,7 @@ impl ViewModel {
             Body::Image(_) => {}
         }
         self.footer.zeroize();
+        self.agent_badge.zeroize();
         if let Some(r) = self.roll.as_mut() {
             r.name.zeroize();
         }
@@ -335,6 +338,7 @@ impl Default for ViewModel {
             panel: None,
             pins: Vec::new(),
             pin_tip: None,
+            agent_badge: String::new(),
             collapse: 0.0,
         }
     }
@@ -1039,6 +1043,23 @@ impl Renderer {
                 Wrap::None,
                 MUTED,
                 scaled(f, s),
+            );
+        }
+
+        if !vm.agent_badge.is_empty() && vm.footer.chars().count() <= ROLL_FOOTER_MESSAGE_MAX {
+            let f = g.footer;
+            let dot_y = f.y + f.h / 2.0;
+            cv.fill(Rect { x: f.x + 2.0, y: dot_y - 3.5, w: 7.0, h: 7.0 }, 3.5, ACCENT, 1.0);
+            self.draw_text(
+                &mut cv,
+                &vm.agent_badge,
+                ((f.x + 13.0) * s, (f.y + 2.0) * s),
+                SMALL_PX * s,
+                16.0 * s,
+                None,
+                Wrap::None,
+                ACCENT,
+                scaled(Rect { x: f.x, y: f.y, w: f.w * 0.45, h: f.h }, s),
             );
         }
 

@@ -31,6 +31,7 @@ pub mod paths;
 pub mod preview;
 pub mod record;
 pub mod recovery;
+pub mod secrets;
 pub mod select;
 pub mod settings;
 pub mod session;

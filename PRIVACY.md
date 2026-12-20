@@ -102,17 +102,44 @@ the other data files when you choose to delete your data on uninstall.
 
 ## Coding agents (MCP)
 
-`pasteroll mcp` is a local, read-only server that a coding harness (Claude Code, Codex or OpenCode)
-starts. It reads only the rolls listed in `[brain]` and writes them to that harness on stdout.
-Pasteroll makes no network connection for it, and the server has no tool that writes, copies, pastes
-or deletes anything. The brain is off by default, every shared roll is opt-in, pictures are off by
-default, and each call is capped.
+`pasteroll mcp` is a local, strictly read-only MCP server over stdio started by a coding client
+(such as Codex, Claude Code, OpenCode, or ChatGPT desktop). Pasteroll makes no network connection
+for MCP, opens no listening port, and exposes zero tools that write, copy, paste, or delete anything.
 
-Once a harness reads a clip, that harness may send it to its model provider, exactly as if you had
-pasted it into the chat. That transfer is the harness's, not Pasteroll's. This is why the feature is
-off by default and why the README says to share only rolls you are comfortable giving that agent.
-Clipboard text is untrusted data; the server labels it as such and a harness should never follow
-instructions found inside a clip.
+- **Empty default allowlist and versioned consent:** Agent access is off by default and new profiles
+  start with zero shared rolls (`rolls = []`). Turning Agent access on by itself grants zero clips.
+  Upgraded configurations from earlier betas whose `[brain]` table lacks `consent_version = 2` pause
+  MCP reads until you explicitly confirm or clear legacy rolls. When Agent access is off or paused,
+  `brain_status` reports only the locked state and reveals no private clip counts, roll names, or
+  local paths.
+- **Encrypted temporary handoffs:** choosing **Share with agent…** (`Ctrl+Shift+A`) freezes only the
+  selected clips (or decoded Batch parts) into encrypted `agent_handoff` / `agent_handoff_items`
+  tables inside `history.db` (sealed with the same XChaCha20-Poly1305 vault and re-sealed during
+  master-key rotation). Payloads are never written to plaintext `config.toml`, temporary files, or
+  logs. Handoffs expire automatically (default 30 minutes), use generation-specific item handles
+  (`h1:1`) that invalidate on replacement, and are revoked on **Clear shared items**, disabling Agent
+  access, clearing history, or deleting/trashing a shared source clip. Clearing a handoff leaves
+  ordinary clipboard history intact.
+- **Separate opt-in permissions:** temporary handoffs default to text and file names only. Full file
+  paths, existing local OCR text, full pictures, and source-app metadata each require explicit
+  opt-in. File references never transmit file contents through Pasteroll, though a coding agent with
+  its own local filesystem access may independently open a path you choose to share.
+- **Local secret protection:** by default (`redact_secrets = true`), Pasteroll scans text, file
+  names, paths, and OCR locally for common credentials (API keys, JWTs, private-key blocks, Bearer
+  headers, password assignments, sensitive filenames) and withholds suspicious content before search
+  matching, truncation, or formatting without altering the original clip. Raw secrets are never
+  written to diagnostics. Detection is imperfect, and screenshots may display secrets even when OCR
+  misses them—always review images before permitting picture sharing.
+- **Shared profile & external model providers:** any connected local MCP client configured for the
+  same Pasteroll profile can read the active handoff; Pasteroll does not provide per-client
+  isolation. Once a client reads a shared item, that client may transmit it to its cloud model
+  provider just as if you had pasted it into chat. Revocation stops future reads and cannot recall
+  results already returned to a client. Clipboard content is always wrapped and labeled as untrusted
+  data.
+- **Windows accessible shared-items window:** **Tray → Search shared items…** (and its optional
+  Windows hotkey) opens an ordinary focusable window displaying only items permitted by the same
+  access policy. It is a usability convenience for workflows where injected input cannot drive
+  carousel hooks, not a security boundary against software granted full desktop control.
 
 *Extract text* in the expanded viewer recognises text on this computer only (Windows' built-in
 recognition, or Tesseract on Linux, which reads the picture through a pipe, not a file). *Save
@@ -145,4 +172,6 @@ Recognized text is generated locally and stored encrypted alongside the image cl
 It is available in the viewer and in the carousel search results. Turning Image OCR
 off cancels scanning and removes recognized text from the viewer and search. The
 Clear recognized text action removes stored results. Existing image history is only
-scanned on request. Automatic OCR does not share its results with the MCP server.
+scanned on request. Agent sharing never triggers background OCR scans and only reads
+existing stored `recognized_text` when you explicitly opt into OCR sharing during a
+handoff (or enable `include_ocr = true` for confirmed legacy rolls).

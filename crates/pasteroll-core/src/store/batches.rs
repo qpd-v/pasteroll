@@ -12,6 +12,28 @@ pub struct BatchPreview {
     pub images: Vec<Vec<u8>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchVersion {
+    /// Legacy V1 batch: joined text and preview-only thumbnail PNGs.
+    V1PreviewOnly,
+    /// Current V2 batch: ordered text, path-list and full PNG parts.
+    V2Full,
+}
+
+/// Decoded contents of a saved Batch. Deliberately has no `Debug` impl so raw batch
+/// content never leaks into logs or error formatting.
+pub struct BatchContents {
+    pub version: BatchVersion,
+    pub display_text: String,
+    pub parts: Vec<BatchPart>,
+}
+
+impl Drop for BatchContents {
+    fn drop(&mut self) {
+        self.display_text.zeroize();
+    }
+}
+
 pub enum BatchPart {
     Text(String),
     Files(Vec<String>),
@@ -51,6 +73,10 @@ fn append(bytes: &mut Vec<u8>, data: &[u8]) -> Result<(), StoreError> {
     bytes.extend_from_slice(&len.to_le_bytes());
     bytes.extend_from_slice(data);
     Ok(())
+}
+
+pub(super) fn is_batch_body(bytes: &[u8]) -> bool {
+    bytes.starts_with(V1) || bytes.starts_with(V2)
 }
 
 pub(super) fn decode_batch_text(bytes: &[u8]) -> Option<&str> {
@@ -147,6 +173,34 @@ impl Store {
             _ => None,
         }).collect();
         Ok(Some(BatchPreview { text: text.to_owned(), images }))
+    }
+
+    /// Safely decodes a saved Batch into its structured parts without ever exposing raw
+    /// serialized binary payloads. Returns `Ok(None)` if the clip is not a Batch, or
+    /// `Err(StoreError::Unreadable(1))` if a Batch header is damaged.
+    pub fn batch_contents(&self, id: i64) -> Result<Option<BatchContents>, StoreError> {
+        let Some((Kind::Text, plain)) = self.body(id)? else { return Ok(None) };
+        let plain = Zeroizing::new(plain);
+        if !is_batch_body(&plain) {
+            return Ok(None);
+        }
+        let version = if plain.starts_with(V1) {
+            BatchVersion::V1PreviewOnly
+        } else {
+            BatchVersion::V2Full
+        };
+        let (text, parts) = parse(&plain).ok_or(StoreError::Unreadable(1))?;
+        let owned = parts
+            .into_iter()
+            .map(|part| match part {
+                PartRef::Text(t) => BatchPart::Text(t.to_owned()),
+                PartRef::Files(files) => {
+                    BatchPart::Files(files.split('\n').filter(|s| !s.is_empty()).map(str::to_owned).collect())
+                }
+                PartRef::Image { full, .. } => BatchPart::Image(full.to_vec()),
+            })
+            .collect();
+        Ok(Some(BatchContents { version, display_text: text.to_owned(), parts: owned }))
     }
 
     pub fn add_batch(&mut self, ids: &[i64], text: &str, now: i64) -> Result<i64, StoreError> {

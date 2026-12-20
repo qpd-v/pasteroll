@@ -555,7 +555,7 @@ fn a_right_click_opens_the_menu_for_that_clip_without_choosing_it() {
     assert!(h.chosen().is_empty(), "no multiple-paste look: the clip is not chosen");
     assert_eq!(h.vm().collapse, 0.0, "the card stays tall");
     let menu = h.vm().menu.expect("a menu");
-    assert_eq!(menu.items, vec!["Copy", "Save as...", "Move to roll >"], "nothing is chosen, so nothing to clear");
+    assert_eq!(menu.items, vec!["Copy", "Save as...", "Share with agent...", "Move to roll >"], "nothing is chosen, so nothing to clear");
 }
 
 #[test]
@@ -566,7 +566,7 @@ fn the_menu_acts_on_the_clip_it_was_opened_on_and_leaves_the_choice_alone() {
     h.right_click_row(3); // a clip that is not among the chosen
     assert_eq!(h.chosen(), vec![1]);
     let menu = h.vm().menu.expect("a menu");
-    assert_eq!(menu.items, vec!["Copy", "Save as...", "Clear selection", "Move to roll >"]);
+    assert_eq!(menu.items, vec!["Copy", "Save as...", "Clear selection", "Share with agent...", "Move to roll >"]);
     let vm = h.vm();
     let size = h.p.window();
     let g = pasteroll_render::geometry(&vm, (size.0 as f32, size.1 as f32), 1.0);

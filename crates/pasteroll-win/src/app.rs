@@ -28,7 +28,12 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// A worker finished: deliver `Event::Wake`.
 const WM_WAKE: u32 = WM_APP + 221;
+/// Agent settings or active handoff changed: refresh tray tooltip and shared-search hotkey.
+const WM_AGENT_REFRESH: u32 = WM_APP + 225;
+const HOTKEY_SHARED_SEARCH: i32 = 1;
 pub const TIMER_TICK: usize = 1;
+
+static APP_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 pub struct Options {
     pub db: PathBuf,
@@ -126,6 +131,7 @@ fn to_event(cmd: Command, gen: u64) -> Event {
         Command::CtrlDown => Event::Key(Key::CtrlDown, gen),
         Command::ShiftUp => Event::Key(Key::ShiftUp, gen),
         Command::ShiftDown => Event::Key(Key::ShiftDown, gen),
+        Command::CtrlShiftA => Event::Key(Key::CtrlShiftA, gen),
     }
 }
 
@@ -157,6 +163,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             WM_WAKE => {
                 dispatch(Event::Wake);
+                LRESULT(0)
+            }
+            WM_AGENT_REFRESH => {
+                refresh_agent_runtime(hwnd);
+                LRESULT(0)
+            }
+            WM_HOTKEY => {
+                if wparam.0 as i32 == HOTKEY_SHARED_SEARCH {
+                    let prev_fg = crate::shared_search::capture_previous_foreground();
+                    open_shared_search(prev_fg);
+                }
                 LRESULT(0)
             }
             WM_CLIPBOARDUPDATE => {
@@ -293,10 +310,14 @@ pub fn create(opts: &Options) -> Result<HWND> {
             _history_lock: history_lock,
         };
         RT.with(|c| *c.borrow_mut() = Some(rt));
+        APP_HWND.store(hwnd.0 as isize, std::sync::atomic::Ordering::Relaxed);
+        sync_shared_search_hotkey(hwnd, &cfg.brain.search_window_key);
         if opts.tray {
             match Tray::create(cfg.paused) {
                 Ok(t) => {
                     let tray_window = t.window().0 as isize;
+                    let shared = active_handoff_tip();
+                    t.update(cfg.paused, shared.as_deref());
                     with_runtime(|rt| rt.tray = Some(t));
                     // the update check runs only when the setting is on; "not decided" asks once
                     crate::update::begin(tray_window, &opts.db, cfg.updates, opts.notice && opts.hooks);
@@ -320,10 +341,91 @@ pub fn create(opts: &Options) -> Result<HWND> {
 
 /// Drops the runtime (hooks, workers, overlay) on this thread.
 pub fn destroy() {
+    APP_HWND.store(0, std::sync::atomic::Ordering::Relaxed);
     RT.with(|c| {
         if let Some(rt) = c.borrow_mut().take() {
+            unsafe {
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(
+                    Some(rt.platform.hwnd),
+                    HOTKEY_SHARED_SEARCH,
+                );
+            }
             clipboard::unlisten(rt.platform.hwnd);
             drop(rt);
+        }
+    });
+}
+
+fn sync_shared_search_hotkey(hwnd: HWND, combo: &Option<pasteroll_core::bindings::Combo>) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
+    unsafe {
+        let _ = UnregisterHotKey(Some(hwnd), HOTKEY_SHARED_SEARCH);
+        if let Some(c) = combo {
+            let (mods, vk) = crate::rollkeys::register_hotkey_parts(c);
+            if let Err(e) = RegisterHotKey(Some(hwnd), HOTKEY_SHARED_SEARCH, mods, vk) {
+                eprintln!("[pasteroll] could not register shared-items hotkey ({}): {e}", c.text());
+            }
+        }
+    }
+}
+
+/// Posts a refresh notice to the app thread so tray status and hotkeys update safely.
+pub fn notify_agent_changed() {
+    let raw = APP_HWND.load(std::sync::atomic::Ordering::Relaxed);
+    if raw != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(raw as *mut _)), WM_AGENT_REFRESH, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+pub fn active_handoff_tip() -> Option<String> {
+    let db = db_path()?;
+    let cfg = keystore::load_config(&db).ok()?;
+    if pasteroll_core::brain::access_state(&cfg.brain) != pasteroll_core::brain::AccessState::Active {
+        return None;
+    }
+    let store = keystore::open_store(&db).ok()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let h = store.active_handoff(now).ok().flatten()?;
+    let mins = (h.remaining_secs(now) + 59) / 60;
+    Some(format!("Shared: {} · {}m", h.item_count, mins))
+}
+
+pub fn has_active_handoff() -> bool {
+    active_handoff_tip().is_some()
+}
+
+pub fn open_shared_search(prev_fg: Option<HWND>) {
+    if let Some(db) = db_path() {
+        crate::shared_search::open(db, prev_fg);
+    }
+}
+
+pub fn clear_shared_handoff() {
+    if let Some(db) = db_path() {
+        if let Ok(mut store) = keystore::open_store(&db) {
+            let _ = store.clear_handoff();
+        }
+        notify_agent_changed();
+    }
+}
+
+fn refresh_agent_runtime(hwnd: HWND) {
+    let shared = active_handoff_tip();
+    let db = db_path();
+    if let Some(db) = db {
+        if let Ok(cfg) = keystore::load_config(&db) {
+            sync_shared_search_hotkey(hwnd, &cfg.brain.search_window_key);
+        }
+    }
+    with_runtime(|rt| {
+        let paused = rt.controller.is_paused();
+        if let Some(t) = &rt.tray {
+            t.update(paused, shared.as_deref());
         }
     });
 }
@@ -349,11 +451,12 @@ pub fn tray_window() -> Option<isize> {
 
 /// Pauses or resumes recording and remembers the choice in config.toml.
 pub fn toggle_pause() {
+    let shared = active_handoff_tip();
     let state = with_runtime(|rt| {
         let paused = !rt.controller.is_paused();
         rt.controller.set_paused(paused);
         if let Some(t) = &rt.tray {
-            t.update(paused);
+            t.update(paused, shared.as_deref());
         }
         (paused, rt.db.clone())
     });
@@ -399,9 +502,10 @@ pub fn quit() {
 /// Explorer restarted: the notification area is empty again.
 pub fn readd_tray() {
     let paused = is_paused();
+    let shared = active_handoff_tip();
     with_runtime(|rt| {
         if let Some(t) = &rt.tray {
-            t.readd(paused);
+            t.readd(paused, shared.as_deref());
         }
     });
 }

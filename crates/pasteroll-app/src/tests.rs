@@ -79,6 +79,8 @@ struct Fake {
     /// The carousel window was picked up by an empty part of it this many times, and moved this many.
     drag_begins: u32,
     drag_updates: u32,
+    brain: pasteroll_core::config::BrainSettings,
+    handoff_notifications: u32,
 }
 
 fn target(id: u64, exe: &str) -> Target {
@@ -132,6 +134,8 @@ impl Fake {
             editor_polls: 0,
             drag_begins: 0,
             drag_updates: 0,
+            brain: pasteroll_core::config::BrainSettings::default(),
+            handoff_notifications: 0,
         }
     }
 
@@ -313,6 +317,23 @@ impl Platform for Fake {
         let parsed = pasteroll_core::config::parse(&text).map_err(|e| e.join("; "))?;
         self.saved_filters.extend(parsed.custom_filters);
         Ok(self.saved_filters.clone())
+    }
+    fn brain_settings(&self) -> pasteroll_core::config::BrainSettings {
+        self.brain.clone()
+    }
+    fn enable_brain_for_handoff(
+        &mut self,
+        clear_legacy_rolls: bool,
+    ) -> Result<pasteroll_core::config::BrainSettings, String> {
+        self.brain.enabled = true;
+        self.brain.consent_version = pasteroll_core::config::BRAIN_CONSENT_VERSION;
+        if clear_legacy_rolls {
+            self.brain.rolls.clear();
+        }
+        Ok(self.brain.clone())
+    }
+    fn agent_handoff_changed(&mut self) {
+        self.handoff_notifications += 1;
     }
 }
 
@@ -2897,7 +2918,7 @@ fn the_menu_always_offers_move_to_roll() {
     let mut h = H::new(&[Clip::Text("a")]);
     h.open();
     right_click_row(&mut h, 0);
-    assert_eq!(h.vm().menu.unwrap().items, vec!["Copy", "Save as...", "Move to roll >"]);
+    assert_eq!(h.vm().menu.unwrap().items, vec!["Copy", "Save as...", "Share with agent...", "Move to roll >"]);
     // and without LEFT, RIGHT or any custom roll it still leads to Main and a new roll
     let mut h = H::new(&[Clip::Text("a")]);
     only_custom(&mut h);
@@ -3139,4 +3160,115 @@ fn double_click_blank_body_and_title_paste_but_words_extend_selection() {
     h.mouse(MouseKind::Up,b);
     assert_eq!(h.c.selected_text().as_deref(),Some("one two"));
     assert!(h.p.pastes.is_empty());
+}
+
+mod handoff_tests {
+    use super::*;
+    use pasteroll_core::brain::{self, QueryFilter, Scope};
+    use pasteroll_core::HistorySource;
+
+    #[test]
+    fn share_with_agent_enables_cleanly_defaults_safe_and_clears_without_touching_history() {
+        let mut h = H::new(&[
+            Clip::Text("private banking note"),
+            Clip::Text("TypeError: undefined in parser.rs:42"),
+            Clip::Image,
+        ]);
+        // Starts with Agent access OFF
+        assert!(!h.p.brain.enabled);
+        let g = h.open();
+        // Right-click active clip (the image) -> Share with agent...
+        right_click_row(&mut h, 0);
+        let items = h.vm().menu.expect("menu").items;
+        let idx = items.iter().position(|s| s == "Share with agent...").expect("share item");
+        let rect = menu_item(&mut h, idx);
+        click_at(&mut h, rect);
+
+        let panel = h.vm().panel.expect("share review panel");
+        assert!(panel.title.contains("Enable & share 1 item"), "{}", panel.title);
+        assert_eq!(panel.primary_label, Some("Enable & Share"));
+        // All 4 opt-in permissions MUST start OFF (paths, OCR, pictures, app)
+        assert_eq!(panel.groups[1].toggled, vec![false, false, false, false]);
+        assert!(panel.preview.contains("Pictures: OFF"), "{}", panel.preview);
+
+        // Confirm via Enter -> enables local MCP with 0 rolls, freezes handoff, shows footer badge
+        h.send(Event::Key(Key::Enter, g));
+        assert!(h.vm().panel.is_none());
+        assert!(h.p.brain.enabled);
+        assert!(h.p.brain.rolls.is_empty(), "enabling for handoff must not add Main");
+        assert!(h.vm().agent_badge.starts_with("Shared: 1"), "{}", h.vm().agent_badge);
+        assert_eq!(h.p.handoff_notifications, 1);
+
+        // Clear shared items via right-click menu leaves history completely intact
+        right_click_row(&mut h, 0);
+        let items = h.vm().menu.expect("menu").items;
+        let clear_idx = items.iter().position(|s| s == "Clear shared items").expect("clear item");
+        let clear_rect = menu_item(&mut h, clear_idx);
+        click_at(&mut h, clear_rect);
+        assert!(h.vm().agent_badge.is_empty());
+        assert_eq!(h.c.store().borrow().stats().clips, 3, "ordinary history must be untouched");
+    }
+
+    #[test]
+    fn ctrl_shift_a_shares_multi_paste_selection_in_order_and_works_in_no_bloat() {
+        let mut h = H::new(&[
+            Clip::Text("first error"),
+            Clip::Text("second stack trace"),
+            Clip::Text("third unrelated private"),
+        ]);
+        h.p.brain.enabled = true;
+        let g = h.open();
+        // Multi-paste choose row 1 ("second stack trace") then row 2 ("first error")
+        h.send(Event::Key(Key::CtrlM, g));
+        h.send(Event::Step(Step::Older, g));
+        h.send(Event::Key(Key::Char(' '), g));
+        h.send(Event::Step(Step::Older, g));
+        h.send(Event::Key(Key::Char(' '), g));
+
+        h.send(Event::Key(Key::CtrlShiftA, g));
+        let panel = h.vm().panel.expect("share panel");
+        assert!(panel.title.contains("2 item(s)"), "{}", panel.title);
+        // Confirm handoff
+        h.send(Event::Key(Key::Enter, g));
+        assert!(h.vm().agent_badge.starts_with("Shared: 2"));
+
+        // Verify order preserved via unified brain::list
+        let store = h.c.store();
+        let st = store.borrow();
+        let res = brain::list(&st, &h.p.brain, &QueryFilter { scope: Scope::Handoff, include_preview: true, ..Default::default() }, h.p.secs).unwrap();
+        assert_eq!(res.entries.len(), 2);
+        assert!(res.entries[0].preview.as_deref().unwrap().contains("second stack trace"));
+        assert!(res.entries[1].preview.as_deref().unwrap().contains("first error"));
+        drop(st);
+
+        // No Bloat also opens the review panel via Ctrl+Shift+A
+        h.c.set_ui_mode(&mut h.p, pasteroll_core::config::UiMode::NoBloat);
+        let g2 = h.open();
+        h.send(Event::Key(Key::CtrlShiftA, g2));
+        let slim_panel = h.vm().panel.expect("share panel works in No Bloat");
+        assert_eq!(slim_panel.primary_label, Some("Replace"));
+    }
+
+    #[test]
+    fn saved_batch_expands_into_parts_and_can_remove_items_before_sharing() {
+        let mut h = H::new(&[Clip::Text("log line"), Clip::Image]);
+        h.p.brain.enabled = true;
+        let ids: Vec<i64> = {
+            let st = h.c.store();
+            let mut s = st.borrow_mut();
+            let snap = s.snapshot().unwrap().unwrap();
+            s.page(snap, None, pasteroll_core::Dir::Older, 10).unwrap().into_iter().map(|i| i.id).collect()
+        };
+        let batch_id = h.c.store().borrow_mut().add_batch(&ids, "log line", h.p.secs + 1).unwrap();
+        assert!(batch_id > 0);
+        let g = h.open();
+        // Current clip is the saved Batch -> Ctrl+Shift+A expands its parts (2 items)
+        h.send(Event::Key(Key::CtrlShiftA, g));
+        let panel = h.vm().panel.expect("batch review panel");
+        assert!(panel.title.contains("2 item(s)"), "{}", panel.title);
+        // Pressing Delete removes the current item from the draft, leaving 1 item
+        h.send(Event::Key(Key::Delete, g));
+        let panel2 = h.vm().panel.expect("panel after delete");
+        assert!(panel2.title.contains("1 item(s)"), "{}", panel2.title);
+    }
 }

@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.qpd-v/pasteroll",
+  "title": "Pasteroll",
+  "description": "Local encrypted clipboard history with opt-in temporary handoffs over read-only stdio MCP.",
+  "repository": {
+    "url": "https://github.com/qpd-v/pasteroll",
+    "source": "github"
+  },
+  "version": "0.1.0-beta.28",
+  "websiteUrl": "https://pasteroll.com/agents/",
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/qpd-v/pasteroll/releases/download/v0.1.0-beta.28/pasteroll-0.1.0-beta.28.mcpb",
+      "fileSha256": "34bc7769e8bc3d9b75867aef693f913f3286f1fe15d27f71801939bb8bc5a5c6",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

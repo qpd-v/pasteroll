@@ -46,6 +46,8 @@ pub enum Key {
     CtrlY,
     /// Multi-paste on or off.
     CtrlM,
+    /// Open "Share with agent..." review panel for the chosen clip(s).
+    CtrlShiftA,
     /// With Multi-paste on: move to the next clip up and add it to the choice (Ctrl), or grow or
     /// shrink the chosen range (Shift).
     CtrlUp,

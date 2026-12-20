@@ -504,6 +504,40 @@ impl Platform for WinPlatform {
             .map(|c| c.custom_filters)
             .map_err(|problems| problems.join("; "))
     }
+
+    fn brain_settings(&self) -> pasteroll_core::config::BrainSettings {
+        self.db
+            .as_deref()
+            .and_then(|db| crate::keystore::load_config(db).ok())
+            .map(|c| c.brain)
+            .unwrap_or_default()
+    }
+
+    fn enable_brain_for_handoff(
+        &mut self,
+        clear_legacy_rolls: bool,
+    ) -> Result<pasteroll_core::config::BrainSettings, String> {
+        let Some(db) = self.db.clone() else {
+            return Err("Settings cannot be saved here.".to_owned());
+        };
+        let rolls_arg: Option<Vec<String>> = clear_legacy_rolls.then(Vec::new);
+        crate::keystore::edit_config(&db, |text| {
+            pasteroll_core::config::confirm_brain_consent(text, Some(true), rolls_arg.as_deref())
+                .map_err(|p| p.join("; "))
+        })?;
+        if clear_legacy_rolls {
+            if let Ok(store) = crate::keystore::open_store(&db) {
+                let _ = store.clear_roll_grants();
+            }
+        }
+        crate::keystore::load_config(&db)
+            .map(|c| c.brain)
+            .map_err(|p| p.join("; "))
+    }
+
+    fn agent_handoff_changed(&mut self) {
+        crate::app::notify_agent_changed();
+    }
 }
 
 #[cfg(test)]

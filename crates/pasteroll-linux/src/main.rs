@@ -581,6 +581,7 @@ mod cli {
             "brain" => crate::brain_cli::brain_cmd(&db, &args),
             "mcp" => crate::mcp::run(&db),
             "mcp-config" => crate::brain_cli::mcp_config(&db),
+            "mcp-schema" => crate::mcp::print_schema(),
             "run" => run_cmd(&args, db),
             "--version" | "-V" | "version" => {
                 println!("pasteroll {}", env!("CARGO_PKG_VERSION"));

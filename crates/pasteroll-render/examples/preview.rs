@@ -59,9 +59,9 @@ fn main() {
     card.panel = Some(PanelView {
         title: "Paste 3 clips together".into(),
         groups: vec![
-            PanelGroup { label: "Join with".into(), options: ["New line", "Space", "Comma", "Tab", "None"].map(String::from).to_vec(), selected: 2 },
-            PanelGroup { label: "List style".into(), options: ["Plain", "Numbered", "Bulleted"].map(String::from).to_vec(), selected: 1 },
-            PanelGroup { label: "Order".into(), options: ["As chosen", "Newest first", "Oldest first"].map(String::from).to_vec(), selected: 0 },
+            PanelGroup { label: "Join with".into(), options: ["New line", "Space", "Comma", "Tab", "None"].map(String::from).to_vec(), selected: 2, toggled: Vec::new() },
+            PanelGroup { label: "List style".into(), options: ["Plain", "Numbered", "Bulleted"].map(String::from).to_vec(), selected: 1, toggled: Vec::new() },
+            PanelGroup { label: "Order".into(), options: ["As chosen", "Newest first", "Oldest first"].map(String::from).to_vec(), selected: 0, toggled: Vec::new() },
         ],
         preview: "1. Meeting notes: ship the spike, 2. invoice-2026-10.pdf, 3. https://example.com/docs".into(),
         note: String::new(),
